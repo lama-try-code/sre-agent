@@ -3,7 +3,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 Severity = Literal["critical", "high", "warning", "info", "unknown"]
 
@@ -28,6 +28,15 @@ class Alert(BaseModel):
     raw: Any = None
 
 
+# Alert field -> where it came from in an Alertmanager entry, for error messages.
+PAYLOAD_FIELD = {
+    "title": "labels.alertname",
+    "service": "labels",
+    "host": "labels",
+    "summary": "annotations.summary",
+    "description": "annotations.description",
+    "source_url": "generatorURL",
+}
 SERVICE_LABELS = ("service", "job", "app", "namespace", "host")
 
 
@@ -55,7 +64,9 @@ def alerts_from_alertmanager(payload: Any) -> list[Alert]:
         labels = a.get("labels")
         if not isinstance(labels, dict) or not labels.get("alertname"):
             raise ValueError(f"{at}.labels.alertname: missing")
-        annotations = a.get("annotations") or {}
+        annotations = a.get("annotations")
+        if annotations is None:
+            annotations = {}
         if not isinstance(annotations, dict):
             raise ValueError(f"{at}.annotations: not an object")  # noqa: TRY004  same reason as above
         status = a.get("status", "firing")
@@ -63,8 +74,8 @@ def alerts_from_alertmanager(payload: Any) -> list[Alert]:
             raise ValueError(f"{at}.status: expected firing or resolved, got {status!r}")
         severity = str(labels.get("severity", "unknown")).lower()
         ends_at = _utc(a["endsAt"], f"{at}.endsAt") if a.get("endsAt") else None
-        out.append(
-            Alert(
+        try:
+            alert = Alert(
                 id=str(uuid.uuid4()),
                 source="alertmanager",
                 fingerprint=a.get("fingerprint")
@@ -83,7 +94,10 @@ def alerts_from_alertmanager(payload: Any) -> list[Alert]:
                 source_url=a.get("generatorURL") or None,
                 raw=a,
             )
-        )
+        except ValidationError as e:  # e.g. a non-string summary; name the payload field, not ours
+            field = str(e.errors()[0]["loc"][0])
+            raise ValueError(f"{at}.{PAYLOAD_FIELD.get(field, field)}: {e.errors()[0]['msg']}") from None
+        out.append(alert)
     return out
 
 
