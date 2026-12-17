@@ -1,6 +1,13 @@
+import re
 from typing import Literal
 
 from pydantic import BaseModel
+
+
+def _literal(text: str) -> str:
+    """Alert titles can come from a file (--alert): one line, Markdown characters escaped."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>~])", r"\\\1", " ".join(text.split()))
+
 
 Verdict = Literal["supported", "refuted", "inconclusive"]
 
@@ -36,7 +43,7 @@ class TriageReport(BaseModel):
         ) or "- none"
         return (
             "# Triage Report\n\n"
-            f"**Alerts:** {', '.join(self.alert_titles)}\n\n"
+            f"**Alerts:** {', '.join(map(_literal, self.alert_titles))}\n\n"
             f"**Verdict:** {self.verdict}\n\n"
             f"**Root cause:** {root}\n\n"
             f"**Stopped because:** {self.stop_reason}\n\n"
