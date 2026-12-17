@@ -7,7 +7,8 @@ provider = "openai"
 base_url = "http://127.0.0.1:11434/v1"
 
 # Candidates for `uv run python -m sre_agent.benchmark`.
-# For a paid endpoint add api_key_env = "NAME_OF_ENV_VAR" (the key itself stays in .env).
+# For a paid endpoint add api_key_env = "NAME_OF_ENV_VAR". The key stays in .env, which is not
+# loaded automatically: run `uv run --env-file .env python -m sre_agent.benchmark`.
 [[benchmark.candidates]]
 name = "qwen2.5:7b via Ollama"
 model = "qwen2.5:7b"
