@@ -34,9 +34,9 @@ SERVICE_LABELS = ("service", "job", "app", "namespace", "host")
 def _utc(value: Any, field: str) -> datetime:
     try:
         t = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{field}: not an RFC 3339 time: {value!r}") from None
-    return t.replace(tzinfo=UTC) if t.tzinfo is None else t.astimezone(UTC)
 
 
 def alerts_from_alertmanager(payload: Any) -> list[Alert]:
@@ -45,21 +45,23 @@ def alerts_from_alertmanager(payload: Any) -> list[Alert]:
     Raises ValueError naming the bad field, e.g. `alerts[0].startsAt`.
     """
     entries = payload.get("alerts") if isinstance(payload, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("alerts: missing or not a list")  # noqa: TRY004  one error type for every bad payload
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("alerts: missing, empty or not a list")
     out = []
     for i, a in enumerate(entries):
         at = f"alerts[{i}]"
         if not isinstance(a, dict):
-            raise ValueError(f"{at}: not an object")  # noqa: TRY004  same reason as above
+            raise ValueError(f"{at}: not an object")  # noqa: TRY004  one error type for every bad payload
         labels = a.get("labels")
         if not isinstance(labels, dict) or not labels.get("alertname"):
             raise ValueError(f"{at}.labels.alertname: missing")
         annotations = a.get("annotations") or {}
+        if not isinstance(annotations, dict):
+            raise ValueError(f"{at}.annotations: not an object")  # noqa: TRY004  same reason as above
         status = a.get("status", "firing")
         if status not in ("firing", "resolved"):
             raise ValueError(f"{at}.status: expected firing or resolved, got {status!r}")
-        severity = labels.get("severity", "unknown")
+        severity = str(labels.get("severity", "unknown")).lower()
         ends_at = _utc(a["endsAt"], f"{at}.endsAt") if a.get("endsAt") else None
         out.append(
             Alert(

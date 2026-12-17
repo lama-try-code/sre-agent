@@ -73,6 +73,11 @@ def test_service_label_order_is_service_job_app_namespace_host():
     assert a.service == "s"
 
 
+def test_severity_label_is_case_insensitive():
+    a = alerts_from_alertmanager(payload(am_alert(labels={"alertname": "X", "severity": "Critical"})))[0]
+    assert a.severity == "critical"
+
+
 def test_unknown_severity_label_becomes_unknown():
     a = alerts_from_alertmanager(payload(am_alert(labels={"alertname": "X", "severity": "page"})))[0]
     assert a.severity == "unknown"
@@ -83,6 +88,11 @@ def test_unknown_severity_label_becomes_unknown():
     [
         ({"version": "4"}, "alerts"),
         ({"alerts": "nope"}, "alerts"),
+        ({"alerts": []}, "alerts"),
+        ({"alerts": [{"labels": {"alertname": "X"}, "startsAt": "2026-12-17T03:00:00Z", "annotations": "x"}]},
+         "alerts[0].annotations"),
+        ({"alerts": [{"labels": {"alertname": "X"}, "startsAt": "2026-12-17T03:00:00Z",
+                      "endsAt": "0001-01-01T00:00:00+07:00"}]}, "alerts[0].endsAt"),
         ({"alerts": [{"labels": {"alertname": "X"}}]}, "alerts[0].startsAt"),
         ({"alerts": [{"labels": {"alertname": "X"}, "startsAt": "yesterday"}]}, "alerts[0].startsAt"),
         ({"alerts": [{"startsAt": "2026-12-17T03:00:00Z"}]}, "alerts[0].labels.alertname"),
