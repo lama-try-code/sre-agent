@@ -1,0 +1,3 @@
+# Evals are scored by code against answer keys written by a person
+
+Each Scenario has an answer key (Root Cause category, required Evidence, acceptable and forbidden Mitigations) written by the project owner, never by the coding agent that implements the assistant, since the same AI writing both the answers and the code meant to hit them would make the results worthless. Scoring is deterministic code over the report's structured part, not an LLM judge, because the judge would be a small local model too. Each Scenario runs three times; results are stored locally as JSON with the prompt hashes, model and commit, so they do not depend on any hosted account.
