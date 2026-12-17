@@ -29,7 +29,7 @@ services:
     restart: unless-stopped  # survives crashes; a manual `compose stop` (the Fault) still holds
     command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     environment: *app-env
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]  # loopback only: no auth on the demo
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -53,17 +53,18 @@ services:
   prometheus:
     image: prom/prometheus:v3.5.0
     volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["9090:9090"]
+    ports: ["127.0.0.1:9090:9090"]  # loopback only: no auth on the demo
 
   loki:
     image: grafana/loki:3.5.0
     command: ["-config.file=/etc/loki/local-config.yaml"]
-    ports: ["3100:3100"]
+    ports: ["127.0.0.1:3100:3100"]  # loopback only: no auth on the demo
 
   alloy:
     image: grafana/alloy:v1.10.0
     command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
     volumes:
       - ./config.alloy:/etc/alloy/config.alloy:ro
+      # :ro protects the file only; the Docker API is still full access. Local demo trust only.
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on: [loki]

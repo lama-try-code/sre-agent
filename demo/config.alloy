@@ -8,8 +8,10 @@ discovery.relabel "app" {
   targets = discovery.docker.containers.targets
 
   rule {
-    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
-    regex         = "api|worker"
+    // only this compose project, so same-named services elsewhere on the host stay out
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service"]
+    separator     = ";"
+    regex         = "sre-demo;(api|worker)"
     action        = "keep"
   }
 
