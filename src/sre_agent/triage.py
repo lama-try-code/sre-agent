@@ -72,7 +72,9 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         calls, findings, replies = state["specialist_calls"], [], []
         for call in state["messages"][-1].tool_calls:
             if calls >= config.max_specialist_calls:
-                break
+                # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
+                replies.append(ToolMessage("Not run: Specialist-call limit reached.", tool_call_id=call["id"]))
+                continue
             calls += 1
             # Walking skeleton: no Specialist has tools yet, so every Hypothesis stays untested.
             finding = Finding(
@@ -90,8 +92,6 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             return END
         if not getattr(state["messages"][-1], "tool_calls", None):
             return END
-        if state["specialist_calls"] >= config.max_specialist_calls:
-            return "limit"
         if out_of_time():
             return "time"
         return "specialists"
@@ -102,8 +102,12 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     graph.add_node("limit", lambda s: {"stop_reason": "specialist_call_limit"})
     graph.add_node("time", lambda s: {"stop_reason": "time_limit"})
     graph.add_edge(START, "supervisor")
-    graph.add_conditional_edges("supervisor", after_supervisor, ["specialists", "limit", "time", END])
-    graph.add_edge("specialists", "supervisor")
+    graph.add_conditional_edges("supervisor", after_supervisor, ["specialists", "time", END])
+    graph.add_conditional_edges(
+        "specialists",
+        lambda s: "limit" if s["specialist_calls"] >= config.max_specialist_calls else "supervisor",
+        ["limit", "supervisor"],
+    )
     graph.add_edge("limit", END)
     graph.add_edge("time", END)
 

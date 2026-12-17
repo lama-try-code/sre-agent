@@ -1,6 +1,7 @@
 """Thin shell over triage(): parse args, load config, write the report. No logic of its own."""
 
 import argparse
+import sys
 import tomllib
 from pathlib import Path
 
@@ -20,6 +21,8 @@ def main(argv: list[str] | None = None) -> None:
 
     cfg = tomllib.loads(args.config.read_text(encoding="utf-8"))
     prompt_file = Path(cfg.get("prompts", {}).get("supervisor", "prompts/supervisor.md"))
+    if not prompt_file.exists():
+        print(f"warning: {prompt_file} not found, Supervisor runs without a system prompt", file=sys.stderr)
     config = TriageConfig(
         **cfg.get("triage", {}),
         supervisor_prompt=prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else None,

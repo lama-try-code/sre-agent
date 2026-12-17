@@ -57,3 +57,16 @@ def test_markdown_and_json_carry_the_same_content():
     for source in data["sources_not_checked"]:
         assert f"- {source}" in md
     assert data["findings"][0]["hypothesis"] == "bad deploy" and "bad deploy" in md
+
+
+def test_reaching_the_call_limit_ends_without_asking_the_supervisor_again():
+    # One scripted reply only: a further model call would exhaust the script and raise.
+    two_calls = AIMessage(content="", tool_calls=[
+        {"name": "ask_infra", "args": {"hypothesis": "api stopped"}, "id": "c1"},
+        {"name": "ask_app", "args": {"hypothesis": "bad deploy"}, "id": "c2"},
+    ])
+
+    report = triage([alert_from_text("api down")], TriageConfig(max_specialist_calls=1), model=scripted(two_calls), adapters={})
+
+    assert report.stop_reason == "specialist_call_limit"
+    assert len(report.findings) == 1
