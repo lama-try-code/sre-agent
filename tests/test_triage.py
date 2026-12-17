@@ -96,7 +96,7 @@ def _stopped_api_sources():
 
     return {
         "docker": fx.docker("docker_inspect_api_stopped.json"),
-        "prometheus": fx.prometheus("prometheus_up_api_before.json", "prometheus_up_api_after.json"),
+        "prometheus": fx.prometheus("prometheus_up_api_before.json", "prometheus_restarts_api_after_heal.json"),
     }, fx.ALERT_START
 
 
@@ -111,6 +111,7 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     model = scripted(
         ask("infra", "api container stopped", "c1"),          # Supervisor
         _call("service_status", {"service": "api"}, "t1"),   # Infra Specialist
+        _call("restart_count", {"service": "api"}, "t2"),
         AIMessage(content=f"```json\n{json.dumps(finding)}\n```"),
         AIMessage(content="done"),                           # Supervisor
     )
@@ -118,9 +119,11 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     report = triage([alert], TriageConfig(), model=model, adapters=sources)
 
     assert report.verdict == "inconclusive"  # Evidence but no Citation
-    [ev] = report.evidence
-    assert (ev.id, ev.specialist, ev.tool) == ("E1", "infra", "service_status")
-    assert ev.data["state"] == "stopped" and ev.baseline == {"up": 1.0}
+    status, restarts = report.evidence
+    assert (status.id, status.specialist, status.tool) == ("E1", "infra", "service_status")
+    assert status.data["state"] == "stopped" and status.baseline == {"up": 1.0}
+    assert (restarts.id, restarts.tool) == ("E2", "restart_count")
+    assert restarts.data == {"restarts_15m": 2.0} and restarts.baseline == {"restarts_15m": 1.0}
     [f] = report.findings
     assert f.evidence_ids == ["E1"]  # E99 was never on the board
     assert {"docker", "prometheus"}.isdisjoint(report.sources_not_checked)

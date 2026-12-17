@@ -3,7 +3,6 @@
 import json
 import operator
 import re
-import subprocess
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -133,7 +132,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         try:
             args = t.args_schema.model_validate(call["args"]).model_dump()
             reading = t.func(**args)
-        except (ValidationError, ValueError, KeyError, OSError, subprocess.CalledProcessError) as e:
+        except (ValidationError, ValueError, KeyError, OSError) as e:
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
         ev = Evidence(id=f"E{next_id}", specialist="infra", tool=t.name, timestamp=datetime.now(UTC),
                       data=reading.data, baseline=reading.baseline)

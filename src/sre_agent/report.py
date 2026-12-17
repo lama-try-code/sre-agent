@@ -28,7 +28,7 @@ class Evidence(BaseModel):
     in graph state, under the same id, so the board stays small enough to hand to every Specialist."""
 
     id: str
-    specialist: str
+    specialist: Literal["infra", "app", "knowledge"]
     tool: str
     timestamp: datetime
     data: dict[str, Any]

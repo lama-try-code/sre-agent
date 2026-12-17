@@ -42,6 +42,7 @@ def test_stopped_container_reads_as_stopped_with_up_baseline_from_before_the_ale
     assert ev.data["exit_code"] == 0
     assert ev.data["oom_killed"] is False
     assert ev.data["finished_at"] == "2026-12-17T18:24:20.154203022Z"
+    assert ev.data["health"] == "unhealthy"
     assert ev.baseline == {"up": 1.0}
 
 

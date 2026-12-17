@@ -18,6 +18,7 @@ from pydantic import create_model
 # Baseline is read this long before the Alert started, so the symptom's own onset is not in it.
 BASELINE_BEFORE_ALERT = timedelta(minutes=5)
 RESTART_WINDOW = "15m"
+RESTART_WINDOW_TD = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,10 @@ class Reading:
 
 
 def _docker_inspect(container: str) -> Any:
-    out = subprocess.run(["docker", "inspect", container], capture_output=True, encoding="utf-8", check=True)  # Windows default codepage breaks on non-ASCII
+    # utf-8: the Windows default codepage breaks on non-ASCII output
+    out = subprocess.run(["docker", "inspect", container], capture_output=True, encoding="utf-8", check=False)
+    if out.returncode != 0:
+        raise ValueError(f"docker inspect {container} failed: {out.stderr.strip()}")
     return json.loads(out.stdout)
 
 
@@ -100,6 +104,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
                 "state": container_state(s),
                 "exit_code": exit_code,
                 "signal": exit_code - 128 if exit_code > 128 else None,
+                "health": s.get("Health", {}).get("Status"),  # None when the image defines no healthcheck
                 "oom_killed": s["OOMKilled"],
                 "restart_count": container["RestartCount"],
                 "finished_at": s["FinishedAt"],
@@ -121,7 +126,8 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
 
         def restart_count(service: str) -> Reading:
             query = f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])'
-            now, raw_now = prom.value(query, datetime.now(UTC))
+            # Window anchored on the Alert, not the wall clock, so a late triage still sees restarts near it.
+            now, raw_now = prom.value(query, min(datetime.now(UTC), alert_start + RESTART_WINDOW_TD))
             before, raw_before = prom.value(query, baseline_at)
             key = f"restarts_{RESTART_WINDOW}"
             return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before})
