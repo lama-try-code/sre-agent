@@ -50,3 +50,23 @@ def test_expected_args_only_need_to_match_given_keys():
     case = Case(prompt="Errors on api?", tool="error_rate", args={"service": "api"})
     result = score_case(case, reply_calling("error_rate", {"service": "api", "window_minutes": 30}))
     assert result.args_valid is True
+
+
+def test_args_are_compared_after_schema_coercion():
+    case = Case(prompt="Restarts of worker in 60 min?", tool="restart_count", args={"service": "worker", "window_minutes": 60})
+    result = score_case(case, reply_calling("restart_count", {"service": "worker", "window_minutes": "60"}))
+    assert result.args_valid is True
+
+
+def test_omitted_arg_equal_to_default_counts_as_given():
+    case = Case(prompt="Error logs on api?", tool="search_logs", args={"service": "api", "level": "error"})
+    assert score_case(case, reply_calling("search_logs", {"service": "api"})).args_valid is True
+
+
+def test_more_than_one_tool_call_is_not_correct():
+    reply = AIMessage(content="", tool_calls=[
+        {"name": "service_status", "args": {"service": "api"}, "id": "1"},
+        {"name": "error_rate", "args": {"service": "api"}, "id": "2"},
+    ])
+    result = score_case(CASE, reply)
+    assert (result.tool_correct, result.args_valid, result.malformed) == (False, False, False)

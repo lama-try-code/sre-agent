@@ -1,7 +1,7 @@
 [project]
 name = "sre-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "Self-hosted incident triage with evidence-gated multi-agent analysis"
 authors = [
     { name = "Lam Do", email = "84032766+lama-try-code@users.noreply.github.com" }
 ]
@@ -11,9 +11,6 @@ dependencies = [
     "langchain-openai>=1.8.10",
     "pydantic>=2.14.4",
 ]
-
-[project.scripts]
-sre-agent = "sre_agent:main"
 
 [build-system]
 requires = ["uv_build>=0.12.12,<0.13.0"]

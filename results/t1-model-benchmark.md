@@ -4,13 +4,13 @@ Run on 2026-12-17 with `uv run python -m sre_agent.benchmark` (config: `sre-agen
 Machine: RTX 4070 12 GB, 16 GB RAM, Windows 11. Runtime: Ollama, OpenAI-compatible API at `/v1`, temperature 0.
 10 cases, all 11 stub tools bound at once, one run each.
 
-| model | correct tool | args valid | malformed | mean latency (s) |
+| model | correct tool | args correct | malformed | mean latency (s) |
 |---|---|---|---|---|
-| qwen2.5:7b via Ollama | 100% | 100% | 0% | 8.19 |
-| llama3.1:8b via Ollama | 90% | 70% | 10% | 4.21 |
+| qwen2.5:7b via Ollama | 100% | 100% | 0% | 0.37 |
+| llama3.1:8b via Ollama | 90% | 80% | 10% | 0.31 |
 
-- "args valid" means the arguments pass the tool's typed schema and match the expected values given in the case.
-- Mean latency includes loading the model into VRAM on the first call; qwen2.5 ran first after a cold start, so its mean is inflated.
+- "args correct" means the arguments pass the tool's typed schema and match the expected values given in the case.
+- Latency is measured with both models already loaded (second run). A first run after a cold start gave 8.19 s and 4.21 s, because loading into VRAM is counted. Calls that fail are included in the mean.
 
 **Chosen:** `qwen2.5:7b` through Ollama, recorded under `[model]` in `sre-agent.toml`.
 

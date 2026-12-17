@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from statistics import mean
 from typing import Literal
 
+import openai
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from pydantic import ValidationError
@@ -131,16 +132,18 @@ SYSTEM = (
 
 
 def score_case(case: Case, reply: AIMessage) -> CaseResult:
-    if reply.invalid_tool_calls or not reply.tool_calls:
+    # malformed: no parseable tool call at all; more than one call breaks "exactly one" and is wrong
+    if not reply.tool_calls:
         return CaseResult(tool_correct=False, args_valid=False, malformed=True)
     call = reply.tool_calls[0]
-    if call["name"] != case.tool:
+    if call["name"] != case.tool or len(reply.tool_calls) + len(reply.invalid_tool_calls) > 1:
         return CaseResult(tool_correct=False, args_valid=False, malformed=False)
     try:
-        TOOLS_BY_NAME[case.tool].args_schema.model_validate(call["args"])
+        # compare validated values, so "60" == 60 and an omitted default counts as given
+        given = TOOLS_BY_NAME[case.tool].args_schema.model_validate(call["args"]).model_dump()
     except ValidationError:
         return CaseResult(tool_correct=True, args_valid=False, malformed=False)
-    matches = all(call["args"].get(k) == v for k, v in case.args.items())
+    matches = all(given.get(k) == v for k, v in case.args.items())
     return CaseResult(tool_correct=True, args_valid=matches, malformed=False)
 
 
@@ -152,9 +155,11 @@ def run_candidate(cfg: dict) -> dict:
         try:
             reply = model.invoke([SystemMessage(SYSTEM), HumanMessage(case.prompt)])
             results.append(score_case(case, reply))
+        except openai.APIConnectionError:
+            raise  # an unreachable endpoint is a setup error, not a model score
         except Exception as e:  # noqa: BLE001 -- an endpoint that rejects tool calls counts as malformed, not a crash
             print(f"  {cfg['name']}: {case.tool} failed: {e}", file=sys.stderr)
-            results.append(CaseResult(False, False, True))
+            results.append(CaseResult(tool_correct=False, args_valid=False, malformed=True))
         latencies.append(time.perf_counter() - start)
     n = len(results)
     return {
@@ -170,7 +175,7 @@ def main(config_path: str = "sre-agent.toml") -> None:
     with open(config_path, "rb") as f:
         candidates = tomllib.load(f)["benchmark"]["candidates"]
     print(f"{len(CASES)} cases per model\n")
-    print("| model | correct tool | args valid | malformed | mean latency (s) |")
+    print("| model | correct tool | args correct | malformed | mean latency (s) |")
     print("|---|---|---|---|---|")
     for cfg in candidates:
         r = run_candidate(cfg)
