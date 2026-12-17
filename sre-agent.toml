@@ -6,6 +6,11 @@ model = "qwen2.5:7b"
 provider = "openai"
 base_url = "http://127.0.0.1:11434/v1"
 
+# Supervisor loop limits; hitting either yields an inconclusive Triage Report.
+[triage]
+max_specialist_calls = 6
+time_limit_s = 300
+
 # Candidates for `uv run python -m sre_agent.benchmark`.
 # For a paid endpoint add api_key_env = "NAME_OF_ENV_VAR". The key stays in .env, which is not
 # loaded automatically: run `uv run --env-file .env python -m sre_agent.benchmark`.
