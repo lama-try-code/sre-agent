@@ -9,7 +9,7 @@ def test_alert_file_sends_every_alert_to_triage(tmp_path, monkeypatch):
 
     def spy(alerts, *args, **kwargs):
         seen["alerts"] = alerts
-        return real_triage(alerts, *args, **kwargs)  # no adapters: stops before any model call
+        return real_triage(alerts, *args, **{**kwargs, "adapters": {}})  # no adapters: stops before any model call
 
     first = {"labels": {"alertname": "ApiDown"}, "startsAt": "2026-12-17T03:00:00Z"}
     (tmp_path / "am.json").write_text(json.dumps({"alerts": [first, {**first, "fingerprint": "f2"}]}))

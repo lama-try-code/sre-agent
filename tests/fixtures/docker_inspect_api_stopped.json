@@ -1,0 +1,56 @@
+[
+  {
+    "Id": "4ea839252b8e41afc8d99689782e3186bac2d5bbea407f57cc09f52eb837174c",
+    "Name": "/sre-sandbox-api-1",
+    "RestartCount": 0,
+    "State": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 0,
+      "Error": "",
+      "StartedAt": "2026-12-17T18:23:02.434090315Z",
+      "FinishedAt": "2026-12-17T18:24:20.154203022Z",
+      "Health": {
+        "Status": "unhealthy",
+        "FailingStreak": 0,
+        "Log": [
+          {
+            "Start": "2026-12-17T18:24:05.734700858Z",
+            "End": "2026-12-17T18:24:05.865320397Z",
+            "ExitCode": 0,
+            "Output": ""
+          },
+          {
+            "Start": "2026-12-17T18:24:08.866413997Z",
+            "End": "2026-12-17T18:24:08.974774577Z",
+            "ExitCode": 0,
+            "Output": ""
+          },
+          {
+            "Start": "2026-12-17T18:24:11.97528095Z",
+            "End": "2026-12-17T18:24:12.077976142Z",
+            "ExitCode": 0,
+            "Output": ""
+          },
+          {
+            "Start": "2026-12-17T18:24:15.079561739Z",
+            "End": "2026-12-17T18:24:15.202945481Z",
+            "ExitCode": 0,
+            "Output": ""
+          },
+          {
+            "Start": "2026-12-17T18:24:18.204893346Z",
+            "End": "2026-12-17T18:24:18.320315455Z",
+            "ExitCode": 0,
+            "Output": ""
+          }
+        ]
+      }
+    }
+  }
+]

@@ -1,0 +1,134 @@
+"""Infra Specialist sources and tools (ADR-0004): typed, read-only, queries kept in adapter code.
+
+Each tool returns a Reading: compact data, a baseline from before the Alert, and the raw responses.
+Interpreting raw output (e.g. Docker "stopped") happens here, not in the prompt."""
+
+import json
+import subprocess
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from langchain_core.tools import StructuredTool
+from pydantic import create_model
+
+# Baseline is read this long before the Alert started, so the symptom's own onset is not in it.
+BASELINE_BEFORE_ALERT = timedelta(minutes=5)
+RESTART_WINDOW = "15m"
+
+
+@dataclass(frozen=True)
+class Reading:
+    data: dict[str, Any]
+    baseline: dict[str, Any] | None
+    raw: dict[str, Any]
+
+
+def _docker_inspect(container: str) -> Any:
+    out = subprocess.run(["docker", "inspect", container], capture_output=True, encoding="utf-8", check=True)  # Windows default codepage breaks on non-ASCII
+    return json.loads(out.stdout)
+
+
+@dataclass
+class DockerSource:
+    """services maps a configured service name to its container name."""
+
+    services: dict[str, str]
+    inspect: Callable[[str], Any] = _docker_inspect
+    specialist: Literal["infra"] = "infra"
+
+
+def _prometheus_fetch(base_url: str) -> Callable[[str, datetime], Any]:
+    def fetch(query: str, at: datetime) -> Any:
+        url = f"{base_url}/api/v1/query?" + urllib.parse.urlencode({"query": query, "time": at.timestamp()})
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            return json.load(resp)
+
+    return fetch
+
+
+@dataclass
+class PrometheusSource:
+    """jobs maps a configured service name to its Prometheus job label."""
+
+    base_url: str
+    jobs: dict[str, str]
+    fetch: Callable[[str, datetime], Any] | None = None
+    specialist: Literal["infra"] = "infra"
+
+    def value(self, query: str, at: datetime) -> tuple[float | None, Any]:
+        """Instant query; None when no series matches (a missing target is not a zero)."""
+        payload = (self.fetch or _prometheus_fetch(self.base_url))(query, at)
+        if payload.get("status") != "success":
+            raise ValueError(f"Prometheus query failed: {payload.get('error', payload)}")
+        result = payload["data"]["result"]
+        return (float(result[0]["value"][1]) if result else None), payload
+
+
+def container_state(state: dict[str, Any]) -> str:
+    status = state["Status"]
+    if status != "exited":
+        return status  # running, restarting, paused, created, dead
+    if state["OOMKilled"]:
+        return "oom_killed"
+    # shortcut: any non-zero exit reads as crashed, though an app may exit non-zero on purpose; the raw
+    # exit_code stays in the data so a reader can tell.
+    return "crashed" if state["ExitCode"] != 0 else "stopped"
+
+
+def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[StructuredTool]:
+    """Register a tool only when its source is configured; service is an enum of configured services."""
+    # isinstance, not just the key: test stand-ins that only name a Specialist back no tool
+    docker = d if isinstance(d := adapters.get("docker"), DockerSource) else None
+    prom = p if isinstance(p := adapters.get("prometheus"), PrometheusSource) else None
+    baseline_at = alert_start - BASELINE_BEFORE_ALERT
+    tools = []
+
+    def args_for(services: dict[str, str]):
+        return create_model("ServiceArgs", service=(Literal[tuple(services)], ...))
+
+    if docker:
+
+        def service_status(service: str) -> Reading:
+            [container] = docker.inspect(docker.services[service])
+            s = container["State"]
+            exit_code = s["ExitCode"]
+            data = {
+                "state": container_state(s),
+                "exit_code": exit_code,
+                "signal": exit_code - 128 if exit_code > 128 else None,
+                "oom_killed": s["OOMKilled"],
+                "restart_count": container["RestartCount"],
+                "finished_at": s["FinishedAt"],
+            }
+            raw = {"docker_inspect": container}
+            baseline = None
+            if prom and service in prom.jobs:
+                up, raw["prometheus_up_baseline"] = prom.value(f'up{{job="{prom.jobs[service]}"}}', baseline_at)
+                baseline = {"up": up}
+            return Reading(data, baseline, raw)
+
+        tools.append(StructuredTool.from_function(
+            service_status, name="service_status", args_schema=args_for(docker.services),
+            description="The service's container state (running, stopped, crashed, oom_killed, restarting) "
+            "with exit code, signal, OOMKilled, restart count and finish time; baseline is whether it was up before the Alert.",
+        ))
+
+    if prom:
+
+        def restart_count(service: str) -> Reading:
+            query = f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])'
+            now, raw_now = prom.value(query, datetime.now(UTC))
+            before, raw_before = prom.value(query, baseline_at)
+            key = f"restarts_{RESTART_WINDOW}"
+            return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before})
+
+        tools.append(StructuredTool.from_function(
+            restart_count, name="restart_count", args_schema=args_for(prom.jobs),
+            description=f"How many times the service's process restarted in the last {RESTART_WINDOW}, "
+            "with the same count for the window before the Alert.",
+        ))
+    return tools

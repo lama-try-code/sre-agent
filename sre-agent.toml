@@ -11,6 +11,15 @@ base_url = "http://127.0.0.1:11434/v1"
 max_specialist_calls = 6
 time_limit_s = 300
 
+# Data sources. A source left out here is not queried and is listed as "not checked" in the report.
+# Service names on the left are the only ones the model may ask about.
+[sources.docker]
+containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
+
+[sources.prometheus]
+url = "http://127.0.0.1:9090"
+jobs = { api = "api", worker = "worker" }
+
 # Candidates for `uv run python -m sre_agent.benchmark`.
 # For a paid endpoint add api_key_env = "NAME_OF_ENV_VAR". The key stays in .env, which is not
 # loaded automatically: run `uv run --env-file .env python -m sre_agent.benchmark`.

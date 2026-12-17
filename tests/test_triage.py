@@ -89,3 +89,53 @@ def test_markdown_and_json_carry_the_same_content():
     for source in data["sources_not_checked"]:
         assert f"- {source}" in md
     assert data["findings"][0]["hypothesis"] == "bad deploy" and "bad deploy" in md
+
+
+def _stopped_api_sources():
+    import test_infra_adapters as fx  # recorded Sandbox responses, shared with the adapter-contract tests
+
+    return {
+        "docker": fx.docker("docker_inspect_api_stopped.json"),
+        "prometheus": fx.prometheus("prometheus_up_api_before.json", "prometheus_up_api_after.json"),
+    }, fx.ALERT_START
+
+
+def _call(name: str, args: dict, call_id: str) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
+
+
+def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board():
+    sources, start = _stopped_api_sources()
+    alert = alert_from_text("api down").model_copy(update={"starts_at": start})
+    finding = {"hypothesis": "api container stopped", "verdict": "supported", "evidence_ids": ["E1", "E99"], "rationale": "exited, was up"}
+    model = scripted(
+        ask("infra", "api container stopped", "c1"),          # Supervisor
+        _call("service_status", {"service": "api"}, "t1"),   # Infra Specialist
+        AIMessage(content=f"```json\n{json.dumps(finding)}\n```"),
+        AIMessage(content="done"),                           # Supervisor
+    )
+
+    report = triage([alert], TriageConfig(), model=model, adapters=sources)
+
+    assert report.verdict == "inconclusive"  # Evidence but no Citation
+    [ev] = report.evidence
+    assert (ev.id, ev.specialist, ev.tool) == ("E1", "infra", "service_status")
+    assert ev.data["state"] == "stopped" and ev.baseline == {"up": 1.0}
+    [f] = report.findings
+    assert f.evidence_ids == ["E1"]  # E99 was never on the board
+    assert {"docker", "prometheus"}.isdisjoint(report.sources_not_checked)
+
+
+def test_bad_tool_arguments_and_unparseable_reply_give_an_inconclusive_finding_without_evidence():
+    sources, _ = _stopped_api_sources()
+    model = scripted(
+        ask("infra", "billing stopped", "c1"),
+        _call("service_status", {"service": "billing"}, "t1"),
+        AIMessage(content="I think it is down."),
+        AIMessage(content="done"),
+    )
+
+    report = triage(API_DOWN, TriageConfig(), model=model, adapters=sources)
+
+    assert report.evidence == []
+    assert report.findings[0].verdict == "inconclusive"
