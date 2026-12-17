@@ -33,15 +33,15 @@ def main() -> None:
     with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
         log.info("worker started")
         while True:
-            item = queue.blpop(["orders"], timeout=5)
-            if item is None:
+            popped = queue.blpop(["orders"], timeout=5)  # 5 s idle also paces the traffic
+            if popped is None:
                 _send_traffic()
                 continue
-            order_id = int(item[1])
+            order_id = int(popped[1])
             conn.execute("UPDATE orders SET status = 'done' WHERE id = %s", (order_id,))
             orders_processed.inc()
             log.info("order done", extra={"fields": {"order_id": order_id}})
-            time.sleep(0.5)
+            time.sleep(0.5)  # slow enough that a backlog would show
 
 
 if __name__ == "__main__":

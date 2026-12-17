@@ -5,6 +5,7 @@ It has no endpoint that breaks itself: Faults act from outside (make fault-*).
 
 import os
 import random
+from contextlib import asynccontextmanager
 
 import jsonlog
 import psycopg
@@ -17,18 +18,21 @@ DB_URL = os.environ["DATABASE_URL"]
 queue = redis.Redis.from_url(os.environ["REDIS_URL"])
 orders_created = Counter("orders_created_total", "Orders accepted by the api")
 
-app = FastAPI()
-app.mount("/metrics", make_asgi_app())
 
 
-@app.on_event("startup")
-def _create_table() -> None:
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
     with psycopg.connect(DB_URL) as conn:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS orders ("
             "id SERIAL PRIMARY KEY, item TEXT NOT NULL, status TEXT NOT NULL)"
         )
     log.info("api started")
+    yield
+
+
+app = FastAPI(lifespan=_lifespan)
+app.mount("/metrics", make_asgi_app())  # served at /metrics/; prometheus.yml uses that path
 
 
 @app.get("/healthz")
