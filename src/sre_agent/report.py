@@ -1,0 +1,47 @@
+from typing import Literal
+
+from pydantic import BaseModel
+
+Verdict = Literal["supported", "refuted", "inconclusive"]
+
+
+class Finding(BaseModel):
+    specialist: str
+    hypothesis: str
+    verdict: Verdict
+    evidence_ids: list[str] = []
+    citation_ids: list[str] = []
+    rationale: str
+
+
+class TriageReport(BaseModel):
+    """One report, two renderings: model_dump_json() and to_markdown() carry the same fields."""
+
+    alert_titles: list[str]
+    verdict: Verdict
+    root_cause: str | None = None
+    stop_reason: Literal["supervisor_done", "specialist_call_limit", "time_limit", "no_verifiable_source"]
+    findings: list[Finding] = []
+    checks_made: list[str] = []
+    sources_not_checked: list[str] = []
+    suggested_next_checks: list[str] = []
+
+    def to_markdown(self) -> str:
+        def bullets(items: list[str]) -> str:
+            return "\n".join(f"- {i}" for i in items) or "- none"
+
+        root = self.root_cause or "No root cause determined."
+        findings = "\n".join(
+            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale}" for f in self.findings
+        ) or "- none"
+        return (
+            "# Triage Report\n\n"
+            f"**Alerts:** {', '.join(self.alert_titles)}\n\n"
+            f"**Verdict:** {self.verdict}\n\n"
+            f"**Root cause:** {root}\n\n"
+            f"**Stopped because:** {self.stop_reason}\n\n"
+            f"## Findings\n\n{findings}\n\n"
+            f"## Checks made\n\n{bullets(self.checks_made)}\n\n"
+            f"## Sources not checked\n\n{bullets(self.sources_not_checked)}\n\n"
+            f"## Suggested next checks\n\n{bullets(self.suggested_next_checks)}\n"
+        )
