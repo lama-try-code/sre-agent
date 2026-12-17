@@ -1,4 +1,4 @@
-"""Demo worker: takes queued orders from Redis and marks them done in Postgres.
+"""Sandbox worker: takes queued orders from Redis and marks them done in Postgres.
 
 While idle it also posts a synthetic order to the api now and then, so the
 stack has steady traffic and logs without a separate load generator.

@@ -1,7 +1,7 @@
-name: sre-demo
+name: sre-sandbox
 
 x-app-env: &app-env
-  DATABASE_URL: postgresql://demo:demo@postgres:5432/demo  # local demo only, not a secret
+  DATABASE_URL: postgresql://sandbox:sandbox@postgres:5432/sandbox  # local sandbox only, not a secret
   REDIS_URL: redis://redis:6379/0
   API_URL: http://api:8000
 
@@ -9,11 +9,11 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: demo
-      POSTGRES_PASSWORD: demo
-      POSTGRES_DB: demo
+      POSTGRES_USER: sandbox
+      POSTGRES_PASSWORD: sandbox
+      POSTGRES_DB: sandbox
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "demo"]
+      test: ["CMD", "pg_isready", "-U", "sandbox"]
       interval: 2s
       retries: 30
 
@@ -29,7 +29,7 @@ services:
     restart: unless-stopped  # survives crashes; a manual `compose stop` (the Fault) still holds
     command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     environment: *app-env
-    ports: ["127.0.0.1:8000:8000"]  # loopback only: no auth on the demo
+    ports: ["127.0.0.1:8000:8000"]  # loopback only: no auth on the sandbox
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -53,18 +53,18 @@ services:
   prometheus:
     image: prom/prometheus:v3.5.0
     volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["127.0.0.1:9090:9090"]  # loopback only: no auth on the demo
+    ports: ["127.0.0.1:9090:9090"]  # loopback only: no auth on the sandbox
 
   loki:
     image: grafana/loki:3.5.0
     command: ["-config.file=/etc/loki/local-config.yaml"]
-    ports: ["127.0.0.1:3100:3100"]  # loopback only: no auth on the demo
+    ports: ["127.0.0.1:3100:3100"]  # loopback only: no auth on the sandbox
 
   alloy:
     image: grafana/alloy:v1.10.0
     command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data"]
     volumes:
       - ./config.alloy:/etc/alloy/config.alloy:ro
-      # :ro protects the file only; the Docker API is still full access. Local demo trust only.
+      # :ro protects the file only; the Docker API is still full access. Local sandbox trust only.
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on: [loki]

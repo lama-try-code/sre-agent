@@ -1,4 +1,4 @@
-"""Demo api: takes synthetic orders, stores them in Postgres, queues them in Redis.
+"""Sandbox api: takes synthetic orders, stores them in Postgres, queues them in Redis.
 
 It has no endpoint that breaks itself: Faults act from outside (make fault-*).
 """

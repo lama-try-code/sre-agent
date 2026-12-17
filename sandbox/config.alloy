@@ -11,7 +11,7 @@ discovery.relabel "app" {
     // only this compose project, so same-named services elsewhere on the host stay out
     source_labels = ["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_compose_service"]
     separator     = ";"
-    regex         = "sre-demo;(api|worker)"
+    regex         = "sre-sandbox;(api|worker)"
     action        = "keep"
   }
 
@@ -24,7 +24,7 @@ discovery.relabel "app" {
 loki.source.docker "app" {
   host       = "unix:///var/run/docker.sock"
   targets    = discovery.relabel.app.output
-  labels     = {"job" = "demo"}
+  labels     = {"job" = "sandbox"}
   forward_to = [loki.write.default.receiver]
 }
 

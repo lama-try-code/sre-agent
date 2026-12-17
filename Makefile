@@ -1,4 +1,4 @@
-COMPOSE = docker compose -f demo/docker-compose.yml
+COMPOSE = docker compose -f sandbox/docker-compose.yml
 
 .PHONY: up down fault-api-stopped heal
 
