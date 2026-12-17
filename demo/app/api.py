@@ -3,8 +3,10 @@
 It has no endpoint that breaks itself: Faults act from outside (make fault-*).
 """
 
+import json
 import os
 import random
+import time
 from contextlib import asynccontextmanager
 
 import jsonlog
@@ -48,7 +50,7 @@ def create_order() -> dict:
             "INSERT INTO orders (item, status) VALUES (%s, 'queued') RETURNING id",
             (item,),
         ).fetchone()[0]
-    queue.rpush("orders", order_id)
+    queue.rpush("orders", json.dumps({"id": order_id, "enqueued_at": time.time()}))  # worker measures wait
     orders_created.inc()
     log.info("order queued", extra={"fields": {"order_id": order_id, "item": item}})
     return {"id": order_id, "item": item}

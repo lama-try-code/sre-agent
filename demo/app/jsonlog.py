@@ -25,5 +25,9 @@ class _JsonFormatter(logging.Formatter):
 def setup(service: str) -> logging.Logger:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(_JsonFormatter())
-    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)  # replace handlers uvicorn installed
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):  # uvicorn's own handlers skip the root logger
+        uv = logging.getLogger(name)
+        uv.handlers.clear()
+        uv.propagate = True
     return logging.getLogger(service)

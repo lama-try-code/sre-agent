@@ -26,6 +26,7 @@ services:
 
   api:
     build: ./app
+    restart: unless-stopped  # survives crashes; a manual `compose stop` (the Fault) still holds
     command: ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     environment: *app-env
     ports: ["8000:8000"]
@@ -39,6 +40,7 @@ services:
 
   worker:
     build: ./app
+    restart: unless-stopped  # survives crashes; a manual `compose stop` (the Fault) still holds
     command: ["python", "worker.py"]
     environment: *app-env
     depends_on:
