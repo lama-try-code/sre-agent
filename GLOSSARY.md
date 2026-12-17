@@ -110,8 +110,12 @@ _Avoid_: Fix, remediation, resolution
 
 ## Evaluation
 
+**Sandbox**:
+The local docker-compose stack (api, worker, Postgres, Redis, Prometheus, Loki, Alloy) where the project is developed, tested and deliberately broken. All its data is synthetic.
+_Avoid_: Demo, pilot (a Pilot is a Scenario build step)
+
 **Fault**:
-A deliberately injected failure in the demo stack with a known **Root Cause**.
+A deliberately injected failure in the Sandbox with a known **Root Cause**.
 _Avoid_: Chaos, bug, error
 
 **Scenario**:
