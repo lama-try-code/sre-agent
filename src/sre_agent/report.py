@@ -20,7 +20,7 @@ class TriageReport(BaseModel):
     alert_titles: list[str]
     verdict: Verdict
     root_cause: str | None = None
-    stop_reason: Literal["supervisor_done", "specialist_call_limit", "time_limit"]
+    stop_reason: Literal["supervisor_done", "specialist_call_limit", "time_limit", "no_verifiable_source"]
     findings: list[Finding] = []
     checks_made: list[str] = []
     sources_not_checked: list[str] = []

@@ -3,7 +3,7 @@
 import operator
 import time
 from dataclasses import dataclass
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Literal, Protocol, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage, ToolMessage
@@ -16,6 +16,13 @@ from sre_agent.report import Finding, TriageReport
 
 # Data sources a Specialist can use; any without an adapter is reported as not checked.
 ALL_SOURCES = {"prometheus", "loki", "docker", "github", "knowledge_base"}
+
+
+class Adapter(Protocol):
+    """A configured data source. It names the Specialist whose tools it backs, so enabling a source in
+    config switches that Specialist on without changing agent code."""
+
+    specialist: Literal["infra", "app", "knowledge"]
 
 
 @dataclass(frozen=True)
@@ -54,11 +61,22 @@ class State(TypedDict):
     stop_reason: str | None
 
 
-def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, adapters: dict[str, Any]) -> TriageReport:
+def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, adapters: dict[str, Adapter]) -> TriageReport:
     # shortcut: the deadline is checked between steps, so one hung model call can overrun it; add a
     # per-call timeout on the model when real Specialists land.
     deadline = time.monotonic() + config.time_limit_s
-    supervisor_model = model.bind_tools(SPECIALIST_TOOLS)
+    not_checked = sorted(ALL_SOURCES - adapters.keys())
+    # Only Specialists with a source can verify a Hypothesis, so only they are offered to the model.
+    enabled = {a.specialist for a in adapters.values()}
+    tools = [t for t in SPECIALIST_TOOLS if t.name.removeprefix("ask_") in enabled]
+    if not tools:
+        return TriageReport(
+            alert_titles=[a.title for a in alerts],
+            verdict="inconclusive",
+            stop_reason="no_verifiable_source",
+            sources_not_checked=not_checked,
+        )
+    supervisor_model = model.bind_tools(tools)
 
     def out_of_time() -> bool:
         return time.monotonic() >= deadline
@@ -71,17 +89,21 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     def specialists(state: State) -> dict:
         calls, findings, replies = state["specialist_calls"], [], []
         for call in state["messages"][-1].tool_calls:
+            specialist = call["name"].removeprefix("ask_")
+            # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
+            if specialist not in enabled:
+                replies.append(ToolMessage(f"Not run: no {specialist} Specialist is configured.", tool_call_id=call["id"]))
+                continue
             if calls >= config.max_specialist_calls:
-                # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
                 replies.append(ToolMessage("Not run: Specialist-call limit reached.", tool_call_id=call["id"]))
                 continue
             calls += 1
-            # Walking skeleton: no Specialist has tools yet, so every Hypothesis stays untested.
+            # Walking skeleton: Specialists have no tools yet, so every Hypothesis stays untested.
             finding = Finding(
-                specialist=call["name"].removeprefix("ask_"),
+                specialist=specialist,
                 hypothesis=call["args"].get("hypothesis", ""),
                 verdict="inconclusive",
-                rationale="No data source configured for this Specialist.",
+                rationale="Specialist tools are not implemented yet.",
             )
             findings.append(finding)
             replies.append(ToolMessage(finding.model_dump_json(), tool_call_id=call["id"]))
@@ -124,5 +146,5 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         stop_reason=final["stop_reason"] or "supervisor_done",
         findings=final["findings"],
         checks_made=[f"{f.specialist}: {f.hypothesis}" for f in final["findings"]],
-        sources_not_checked=sorted(ALL_SOURCES - adapters.keys()),
+        sources_not_checked=not_checked,
     )
