@@ -22,6 +22,21 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "ast-grep-cli>=0.51.4",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+# Lint rules for ADRs: each message names the ADR and what to use instead. docs/agents/adr-checks.md lists them.
+[tool.ruff.lint]
+extend-select = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"subprocess".msg = "ADR-0004: only a source adapter may start a program. Add a typed, read-only tool in infra.py."
+"os.system".msg = "ADR-0004: no shell. Add a typed, read-only tool in infra.py."
+"os.popen".msg = "ADR-0004: no shell. Add a typed, read-only tool in infra.py."
+"chromadb".msg = "ADR-0005: the Knowledge Base is SQLite FTS5. Use KnowledgeSource in knowledge.py."
+
+[tool.ruff.lint.per-file-ignores]
+"src/sre_agent/infra.py" = ["TID251"]
+"tests/*" = ["TID251"]
