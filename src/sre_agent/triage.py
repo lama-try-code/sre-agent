@@ -17,14 +17,16 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import ValidationError
 
 from sre_agent.alert import Alert
-from sre_agent.infra import build_infra_tools
-from sre_agent.report import Evidence, Finding, TriageReport
+from sre_agent.gate import apply_gate, undocumented
+from sre_agent.infra import Reading, build_infra_tools
+from sre_agent.knowledge import build_knowledge_tools
+from sre_agent.report import Citation, Evidence, Finding, TriageReport
 
 # Data sources a Specialist can use; any without an adapter is reported as not checked.
 ALL_SOURCES = {"prometheus", "loki", "docker", "github", "knowledge_base"}
@@ -43,6 +45,7 @@ class TriageConfig:
     time_limit_s: float = 300.0
     supervisor_prompt: str | None = None  # owner-written prompt file contents; none until provided
     infra_prompt: str | None = None
+    knowledge_prompt: str | None = None
 
 
 # Tool rounds one Specialist may take for one Hypothesis before it must answer.
@@ -80,6 +83,7 @@ class State(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     findings: Annotated[list[Finding], operator.add]
     board: Annotated[list[Evidence], operator.add]  # the Evidence Board: append-only
+    citations: Annotated[list[Citation], operator.add]  # the board's other half
     raw: Annotated[dict[str, Any], operator.or_]  # raw tool output by Evidence id
     specialist_calls: int
     stop_reason: str | None
@@ -102,8 +106,13 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         )
     supervisor_model = model.bind_tools(tools)
     alert_start = min(a.starts_at for a in alerts)
-    infra_tools = {t.name: t for t in build_infra_tools(adapters, alert_start)}
-    infra_model = model.bind_tools(list(infra_tools.values())) if infra_tools else None
+    # App tools arrive in a later ticket
+    toolsets: dict[str, dict[str, StructuredTool]] = {
+        "infra": {t.name: t for t in build_infra_tools(adapters, alert_start)},
+        "knowledge": {t.name: t for t in build_knowledge_tools(adapters)},
+    }
+    prompts = {"infra": config.infra_prompt, "knowledge": config.knowledge_prompt}
+    bound_models = {name: model.bind_tools(list(offered.values())) for name, offered in toolsets.items() if offered}
 
     problems: list[str] = []  # agent turns that went wrong; shown in the report
 
@@ -147,28 +156,29 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             return {"stop_reason": "time_limit" if out_of_time() else "supervisor_failed"}
         return {"messages": [reply]}
 
-    def run_infra(hypothesis: str, board: list[Evidence]) -> tuple[Finding, list[Evidence], dict[str, Any]]:
-        """The Infra Specialist as a subagent: its own prompt, context and tools. It reads the whole board
-        and writes only Evidence its own tool calls produced."""
-        intro = [SystemMessage(config.infra_prompt)] if config.infra_prompt else []
-        board_json = json.dumps(compact_evidence(board))
+    def run_specialist(specialist: str, hypothesis: str, board: list[Evidence], citations: list[Citation],
+                       raw: dict[str, Any]) -> Finding:
+        """A Specialist as a subagent: its own prompt, context and tools. It reads the whole board; what its own
+        tool calls produced is appended to board, citations and raw."""
+        tools_by_name = toolsets[specialist]
+        intro = [SystemMessage(prompts[specialist])] if prompts[specialist] else []
+        board_json = json.dumps([*compact_evidence(board), *compact_citations(citations)])
         messages: list[AnyMessage] = [*intro, HumanMessage(f"Hypothesis: {hypothesis}\n\nEvidence Board:\n{board_json}")]
-        new, raw = [], {}
-        timed_out = Finding(specialist="infra", hypothesis=hypothesis, verdict="inconclusive",
+        timed_out = Finding(specialist=specialist, hypothesis=hypothesis, verdict="inconclusive",
                             rationale="The time limit was reached before the Specialist could answer.")
         reply, seen, answer_now = None, {}, False
         for round_no in range(MAX_SPECIALIST_TOOL_ROUNDS + 1):
             if out_of_time():
-                return timed_out, new, raw
+                return timed_out
             # Small models repeat a call they already have the answer to; without tools they must answer.
             last = answer_now or round_no == MAX_SPECIALIST_TOOL_ROUNDS
             if last:
                 messages.append(HumanMessage("Your tools are closed for this Hypothesis. Reply with only the final JSON."))
-            reply = ask_model("infra", model if last else infra_model, messages, set() if last else set(infra_tools),
-                              lambda r: read_finding("infra", hypothesis, r, set()) is not None)
+            reply = ask_model(specialist, model if last else bound_models[specialist], messages, set() if last else set(tools_by_name),
+                              lambda r: read_finding(specialist, hypothesis, r, set(), set()) is not None)
             if reply is None:
                 if out_of_time():
-                    return timed_out, new, raw
+                    return timed_out
                 break
             messages.append(reply)
             if not reply.tool_calls:
@@ -176,62 +186,71 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             answer_now = True  # unless this round makes a new call
             for call in reply.tool_calls:
                 if out_of_time():
-                    return timed_out, new, raw
+                    return timed_out
                 key = json.dumps([call["name"], call["args"]], sort_keys=True)
                 if key in seen:
                     result = f"Already read for this Hypothesis: {seen[key]}"
                 else:
                     answer_now = False
-                    result = record_tool_call(call, len(board) + len(new) + 1, new, raw)
+                    result = record_tool_call(specialist, call, board, citations, raw)
                     if not result.startswith("Error:"):  # a failed read may be tried again
                         seen[key] = result
                 messages.append(ToolMessage(result, tool_call_id=call["id"]))
-        entries = {e.id: e for e in [*board, *new]}
-        finding = parse_finding("infra", hypothesis, reply, set(entries))
-        if finding.verdict != "inconclusive" and not finding.evidence_ids:
-            finding = finding.model_copy(update={"verdict": "inconclusive",
-                "rationale": f"No Evidence was cited. {finding.rationale}"})
+        entries = {e.id: e for e in board}
+        finding = parse_finding(specialist, hypothesis, reply, set(entries), {c.id for c in citations})
+        if finding.verdict != "inconclusive":
+            # a Verdict from documentation compares the two, so it needs both
+            missing = "Evidence" if not finding.evidence_ids else "Citation" if specialist == "knowledge" and not finding.citation_ids else None
+            if missing:
+                finding = downgraded(finding, f"No {missing} was cited.")
         # "api is running" may be true but explains no Alert, whatever the model says.
         if finding.verdict == "supported" and not any(entries[i].symptom for i in finding.evidence_ids):
-            finding = finding.model_copy(update={"verdict": "inconclusive",
-                "rationale": f"No cited Evidence shows a symptom. {finding.rationale}"})
-        return finding, new, raw
+            finding = downgraded(finding, "No cited Evidence shows a symptom.")
+        return finding
 
-    def record_tool_call(call: dict, next_id: int, new: list[Evidence], raw: dict[str, Any]) -> str:
-        t = infra_tools.get(call["name"])
+    def record_tool_call(specialist: str, call: dict, board: list[Evidence], citations: list[Citation], raw: dict[str, Any]) -> str:
+        t = toolsets[specialist].get(call["name"])
         if t is None:
             return f"Error: no tool named {call['name']}."
         try:
             args = t.args_schema.model_validate(call["args"]).model_dump()
-            reading = t.func(**args)
+            result = t.func(**args)
         except (ValidationError, ValueError, KeyError, OSError) as e:
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
-        ev = Evidence(id=f"E{next_id}", specialist="infra", tool=t.name, args=args, timestamp=datetime.now(UTC),
-                      data=reading.data, baseline=reading.baseline,
-                      observed_at=reading.observed_at, baseline_at=reading.baseline_at, symptom=reading.symptom)
-        new.append(ev)
-        raw[ev.id] = reading.raw
-        return json.dumps(compact_evidence([ev])[0])
+        if isinstance(result, Reading):
+            ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
+                          data=result.data, baseline=result.baseline,
+                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptom=result.symptom)
+            board.append(ev)
+            raw[ev.id] = result.raw
+            return json.dumps(compact_evidence([ev])[0])
+        if t.name == "read_document_section":
+            known = next((c for c in citations if (c.source, c.heading) == (result["source"], result["heading"])), None)
+            if known is None:
+                known = Citation(id=f"C{len(citations) + 1}", tool=t.name, timestamp=datetime.now(UTC), **result)
+                citations.append(known)
+            return json.dumps(compact_citations([known])[0])
+        return json.dumps(result) if result else "No Precedent: nothing in the Knowledge Base is relevant enough."
 
     def first_look() -> tuple[list[Evidence], dict[str, Any]]:
         """Read each service's state before the Supervisor's first turn, so its first Hypothesis starts from
         Evidence instead of a guess. Every configured service: the cause is often not the one that alerted."""
         new, raw = [], {}
-        if "service_status" not in infra_tools:
+        if "service_status" not in toolsets["infra"]:
             return new, raw
-        configured = get_args(infra_tools["service_status"].args_schema.model_fields["service"].annotation)
+        configured = get_args(toolsets["infra"]["service_status"].args_schema.model_fields["service"].annotation)
         # shortcut: one read at a time; read in parallel when many services are configured
         for service in configured:
             if out_of_time():
                 break
-            result = record_tool_call({"name": "service_status", "args": {"service": service}}, len(new) + 1, new, raw)
+            result = record_tool_call("infra", {"name": "service_status", "args": {"service": service}}, new, [], raw)
             if result.startswith("Error:"):
                 problems.append(f"first look at {service}: {result}")
         return new, raw
 
     def specialists(state: State) -> dict:
         calls, findings, replies = state["specialist_calls"], [], []
-        board, raw = list(state["board"]), {}
+        board, citations, raw = list(state["board"]), list(state["citations"]), {}
         for call in state["messages"][-1].tool_calls:
             specialist = call["name"].removeprefix("ask_")
             # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
@@ -246,23 +265,45 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 continue
             calls += 1
             hypothesis = hypothesis_text(call["args"])
-            if specialist == "infra" and infra_model:
-                finding, new, new_raw = run_infra(hypothesis, board)
-                # true, but explains no Alert, even when the same Evidence shows another symptom (e.g. a restart)
-                if finding.verdict == "supported" and call["args"]["state_or_change"].strip().lower() in NORMAL_STATES:
-                    finding = finding.model_copy(update={"verdict": "inconclusive",
-                        "rationale": f"A normal state explains no Alert. {finding.rationale}"})
-                board += new
-                raw |= new_raw
-            else:  # App and Knowledge Specialists arrive in later tickets
-                finding = Finding(specialist=specialist, hypothesis=hypothesis, verdict="inconclusive",
-                                  rationale="Specialist tools are not implemented yet.")
+            finding = test(specialist, hypothesis, board, citations, raw)
+            # true, but explains no Alert, even when the same Evidence shows another symptom (e.g. a restart)
+            if finding.verdict == "supported" and call["args"]["state_or_change"].strip().lower() in NORMAL_STATES:
+                finding = downgraded(finding, "A normal state explains no Alert.")
             findings.append(finding)
-            # cited Evidence travels verbatim (ADR-0002), not only through the Specialist's rationale
-            cited = compact_evidence([e for e in board if e.id in finding.evidence_ids])
-            replies.append(ToolMessage(json.dumps({**finding.model_dump(), "evidence": cited}), tool_call_id=call["id"]))
-        return {"messages": replies, "findings": findings, "specialist_calls": calls,
-                "board": board[len(state["board"]):], "raw": raw}
+            replies.append(ToolMessage(with_entries(finding, board, citations), tool_call_id=call["id"]))
+        return {"messages": replies, "findings": findings, "specialist_calls": calls, "board": board[len(state["board"]):],
+                "citations": citations[len(state["citations"]):], "raw": raw}
+
+    def test(specialist: str, hypothesis: str, board: list[Evidence], citations: list[Citation], raw: dict[str, Any]) -> Finding:
+        if specialist in bound_models:
+            return run_specialist(specialist, hypothesis, board, citations, raw)
+        return Finding(specialist=specialist, hypothesis=hypothesis, verdict="inconclusive",
+                       rationale="Specialist tools are not implemented yet.")
+
+    def documentation(state: State) -> dict:
+        """The fixed Knowledge step (ADR-0003): every Hypothesis that Evidence supports is checked against
+        Reviewed Documentation, whether or not the Supervisor thinks of it."""
+        calls, findings, messages = state["specialist_calls"], [], []
+        board, citations, raw = list(state["board"]), list(state["citations"]), {}
+        for hypothesis in undocumented(state["findings"]):
+            if out_of_time() or calls >= config.max_specialist_calls:
+                break
+            calls += 1
+            finding = test("knowledge", hypothesis, board, citations, raw)
+            findings.append(finding)
+            messages.append(HumanMessage(f"Finding of the Knowledge Specialist: {with_entries(finding, board, citations)}"))
+        return {"messages": messages, "findings": findings, "specialist_calls": calls, "citations": citations[len(state["citations"]):]}
+
+    def after_findings(state: State) -> str:
+        if any(g.label == "passed" for g in apply_gate(state["findings"], state["board"], state["citations"])):
+            return "passed"
+        if out_of_time():
+            return "time"
+        if state["specialist_calls"] >= config.max_specialist_calls:
+            return "limit"
+        if "knowledge" in enabled and undocumented(state["findings"]):
+            return "documentation"
+        return "supervisor"
 
     def after_supervisor(state: State) -> str:
         if state["stop_reason"]:
@@ -276,15 +317,15 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     graph = StateGraph(State)
     graph.add_node("supervisor", supervisor)
     graph.add_node("specialists", specialists)
+    graph.add_node("documentation", documentation)
+    graph.add_node("passed", lambda s: {"stop_reason": "gate_passed"})
     graph.add_node("limit", lambda s: {"stop_reason": "specialist_call_limit"})
     graph.add_node("time", lambda s: {"stop_reason": "time_limit"})
     graph.add_edge(START, "supervisor")
     graph.add_conditional_edges("supervisor", after_supervisor, ["specialists", "time", END])
-    graph.add_conditional_edges(
-        "specialists",
-        lambda s: "time" if out_of_time() else "limit" if s["specialist_calls"] >= config.max_specialist_calls else "supervisor",
-        ["time", "limit", "supervisor"],
-    )
+    graph.add_conditional_edges("specialists", after_findings, ["passed", "time", "limit", "documentation", "supervisor"])
+    graph.add_conditional_edges("documentation", after_findings, ["passed", "time", "limit", "supervisor"])
+    graph.add_edge("passed", END)
     graph.add_edge("limit", END)
     graph.add_edge("time", END)
 
@@ -293,13 +334,18 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     board, raw = first_look()
     seen = json.dumps(compact_evidence(board)) + "".join(f"\nNot read: {p}" for p in problems)
     final = graph.compile().invoke(
-        {"messages": [*intro, HumanMessage(f"Alerts:\n{alert_text}\n\nEvidence:\n{seen}")], "findings": [], "board": board, "raw": raw, "specialist_calls": 0, "stop_reason": None},
+        {"messages": [*intro, HumanMessage(f"Alerts:\n{alert_text}\n\nEvidence:\n{seen}")], "findings": [], "board": board, "citations": [], "raw": raw, "specialist_calls": 0, "stop_reason": None},
         # each Specialist call costs two steps; leave headroom so the call limit, not recursion, ends a loop
         {"recursion_limit": 2 * config.max_specialist_calls + 10},
     )
+    gate = apply_gate(final["findings"], final["board"], final["citations"])
+    root_cause = next((g.hypothesis for g in gate if g.label == "passed"), None)
     return TriageReport(
         alert_titles=[a.title for a in alerts],
-        verdict="inconclusive",  # the Gate arrives with real Specialists; nothing can be supported yet
+        verdict="supported" if root_cause else "inconclusive",
+        root_cause=root_cause,
+        gate=gate,
+        citations=final["citations"],
         stop_reason=final["stop_reason"] or "supervisor_done",
         findings=final["findings"],
         evidence=final["board"],
@@ -343,14 +389,31 @@ def compact_evidence(entries: list[Evidence]) -> list[dict[str, Any]]:
     return [e.model_dump(mode="json", include={"id", "tool", "args", "data", "baseline", "symptom"}) for e in entries]
 
 
-def parse_finding(specialist: str, hypothesis: str, reply: AIMessage | None, on_board: set[str]) -> Finding:
+def compact_citations(entries: list[Citation]) -> list[dict[str, Any]]:
+    return [c.model_dump(include={"id", "kind", "source", "heading", "quote"}) for c in entries]
+
+
+def with_entries(finding: Finding, board: list[Evidence], citations: list[Citation]) -> str:
+    """A Finding with what it cites, so facts travel verbatim (ADR-0002), not only through the rationale."""
+    return json.dumps({
+        **finding.model_dump(),
+        "evidence": compact_evidence([e for e in board if e.id in finding.evidence_ids]),
+        "citations": compact_citations([c for c in citations if c.id in finding.citation_ids]),
+    })
+
+
+def downgraded(finding: Finding, reason: str) -> Finding:
+    return finding.model_copy(update={"verdict": "inconclusive", "rationale": f"{reason} {finding.rationale}"})
+
+
+def parse_finding(specialist: str, hypothesis: str, reply: AIMessage | None, evidence: set[str], citations: set[str]) -> Finding:
     """The Specialist's Finding; inconclusive when it gave no readable one."""
-    return (reply and read_finding(specialist, hypothesis, reply, on_board)) or Finding(
+    return (reply and read_finding(specialist, hypothesis, reply, evidence, citations)) or Finding(
         specialist=specialist, hypothesis=hypothesis, verdict="inconclusive",
         rationale="The Specialist's reply was not a readable Finding.")
 
 
-def read_finding(specialist: str, hypothesis: str, reply: AIMessage, on_board: set[str]) -> Finding | None:
+def read_finding(specialist: str, hypothesis: str, reply: AIMessage, evidence: set[str], citations: set[str]) -> Finding | None:
     """Read a Specialist's final JSON. Ids not on the board are dropped; None when unreadable."""
     data = final_json(reply)
     try:
@@ -358,7 +421,8 @@ def read_finding(specialist: str, hypothesis: str, reply: AIMessage, on_board: s
             specialist=specialist,
             hypothesis=hypothesis,  # the Hypothesis asked, not the model's restatement of it
             verdict=data["verdict"],
-            evidence_ids=[i for i in data.get("evidence_ids", []) if i in on_board],
+            evidence_ids=[i for i in data.get("evidence_ids", []) if i in evidence],
+            citation_ids=[i for i in data.get("citation_ids", []) if i in citations],
             rationale=str(data.get("rationale", "")),
         )
     except (KeyError, TypeError, ValidationError):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sre_agent.alert import alert_from_text, alerts_from_alertmanager
 from sre_agent.infra import DockerSource, PrometheusSource
+from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.model import build_chat_model
 from sre_agent.triage import TriageConfig, triage
 
@@ -21,7 +22,16 @@ def main(argv: list[str] | None = None) -> None:
     src.add_argument("--alert", type=Path, help="Alertmanager webhook payload (JSON); every Alert in it is triaged")
     t.add_argument("--config", type=Path, default=Path("sre-agent.toml"))
     t.add_argument("--out", type=Path, default=Path("reports"))
+    kb = sub.add_parser("kb", help="manage the Knowledge Base").add_subparsers(dest="kb_command", required=True)
+    load = kb.add_parser("load", help="load a Markdown Runbook, or every one in a folder")
+    load.add_argument("path", type=Path)
+    load.add_argument("--reviewer", help="who vetted these Runbooks; shown with each Citation")
+    load.add_argument("--config", type=Path, default=Path("sre-agent.toml"))
     args = parser.parse_args(argv)
+
+    if args.command == "kb":
+        _load(args)
+        return
 
     if args.alert:
         try:
@@ -36,6 +46,7 @@ def main(argv: list[str] | None = None) -> None:
         **cfg.get("triage", {}),
         supervisor_prompt=_prompt(cfg, "supervisor"),
         infra_prompt=_prompt(cfg, "infra"),
+        knowledge_prompt=_prompt(cfg, "knowledge"),
     )
     report = triage(alerts, config, model=build_chat_model(cfg["model"]), adapters=_adapters(cfg.get("sources", {})))
 
@@ -43,6 +54,17 @@ def main(argv: list[str] | None = None) -> None:
     (args.out / "report.md").write_text(report.to_markdown(), encoding="utf-8")
     (args.out / "report.json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
     print(f"{report.verdict}: wrote {args.out / 'report.md'} and {args.out / 'report.json'}")
+
+
+def _load(args: argparse.Namespace) -> None:
+    source = tomllib.loads(args.config.read_text(encoding="utf-8")).get("sources", {}).get("knowledge_base")
+    if source is None:
+        sys.exit(f"error: {args.config} has no [sources.knowledge_base]")
+    try:
+        count = load_runbooks(Path(source["path"]), args.path, args.reviewer)
+    except ValueError as e:
+        sys.exit(f"error: {e}")
+    print(f"loaded {count} Runbook{'s' if count != 1 else ''} into {source['path']}")
 
 
 def _prompt(cfg: dict, agent: str) -> str | None:
@@ -60,4 +82,10 @@ def _adapters(sources: dict) -> dict:
         adapters["docker"] = DockerSource(sources["docker"]["containers"])
     if "prometheus" in sources:
         adapters["prometheus"] = PrometheusSource(sources["prometheus"]["url"], sources["prometheus"]["jobs"])
+    if "knowledge_base" in sources:
+        path = Path(sources["knowledge_base"]["path"])
+        if path.exists():
+            adapters["knowledge_base"] = KnowledgeSource(path)
+        else:
+            print(f"warning: no Knowledge Base at {path}, so nothing can be supported; run `sre-agent kb load <folder>`", file=sys.stderr)
     return adapters

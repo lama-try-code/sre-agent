@@ -39,15 +39,41 @@ class Evidence(BaseModel):
     symptom: bool = False  # data shows something wrong by itself, whatever the baseline
 
 
+class Citation(BaseModel):
+    """An Evidence Board entry: a passage of Reviewed Documentation, quoted exactly."""
+
+    id: str
+    specialist: Literal["knowledge"] = "knowledge"
+    tool: str
+    timestamp: datetime
+    kind: Literal["runbook", "postmortem", "web_doc", "advisory"]
+    source: str
+    heading: str
+    quote: str
+    reviewer: str | None = None
+
+
+class GateResult(BaseModel):
+    """What the Gate made of one Hypothesis, and the ids it rests on."""
+
+    hypothesis: str
+    verdict: Verdict
+    label: Literal["passed", "suspected, no documentation", "lead, no evidence", "contradicted, findings disagree"]
+    evidence_ids: list[str]
+    citation_ids: list[str]
+
+
 class TriageReport(BaseModel):
     """One report, two renderings: model_dump_json() and to_markdown() carry the same fields."""
 
     alert_titles: list[str]
     verdict: Verdict
     root_cause: str | None = None
-    stop_reason: Literal["supervisor_done", "supervisor_failed", "specialist_call_limit", "time_limit", "no_verifiable_source"]
+    stop_reason: Literal["gate_passed", "supervisor_done", "supervisor_failed", "specialist_call_limit", "time_limit", "no_verifiable_source"]
     findings: list[Finding] = []
+    gate: list[GateResult] = []
     evidence: list[Evidence] = []
+    citations: list[Citation] = []
     model_problems: list[str] = []  # agent turns that went wrong, and why
     checks_made: list[str] = []
     sources_not_checked: list[str] = []
@@ -57,9 +83,10 @@ class TriageReport(BaseModel):
         def bullets(items: list[str]) -> str:
             return "\n".join(f"- {i}" for i in items) or "- none"
 
-        root = self.root_cause or "No root cause determined."
+        root = _literal(self.root_cause) if self.root_cause else "No root cause determined."
         findings = "\n".join(
-            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale} Evidence: {', '.join(f.evidence_ids) or 'none'}." for f in self.findings
+            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale} Evidence: {', '.join(f.evidence_ids) or 'none'}."
+            + (f" Citations: {', '.join(f.citation_ids)}." if f.citation_ids else "") for f in self.findings
         ) or "- none"
         def compact(value: object) -> str:
             return "`" + json.dumps(value).replace("`", "'") + "`"  # tool output: kept inside a code span
@@ -71,6 +98,12 @@ class TriageReport(BaseModel):
             f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
             f"baseline {compact(e.baseline)} at {when(e.baseline_at)}{', symptom' if e.symptom else ''}" for e in self.evidence
         ) or "- none"
+        gate = bullets([
+            f"{_literal(g.hypothesis)}: {g.verdict} ({g.label}). Evidence: {', '.join(g.evidence_ids) or 'none'}. "
+            f"Citations: {', '.join(g.citation_ids) or 'none'}." for g in self.gate])
+        citations = bullets([
+            f"{c.id} ({c.kind}, `{c.source.replace('`', "'")}`, {_literal(c.heading)}, reviewed by {_literal(c.reviewer or 'not recorded')}):\n\n"
+            + "\n".join(f"  > {line}" for line in c.quote.splitlines()) + "\n" for c in self.citations])
         return (
             "# Triage Report\n\n"
             f"**Alerts:** {', '.join(map(_literal, self.alert_titles))}\n\n"
@@ -78,7 +111,9 @@ class TriageReport(BaseModel):
             f"**Root cause:** {root}\n\n"
             f"**Stopped because:** {self.stop_reason}\n\n"
             f"## Findings\n\n{findings}\n\n"
+            f"## Gate\n\n{gate}\n\n"
             f"## Evidence\n\n{evidence}\n\n"
+            f"## Citations\n\n{citations}\n\n"
             f"## Model problems\n\n{bullets([_literal(p) for p in self.model_problems])}\n\n"
             f"## Checks made\n\n{bullets(self.checks_made)}\n\n"
             f"## Sources not checked\n\n{bullets(self.sources_not_checked)}\n\n"
