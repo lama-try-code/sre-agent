@@ -17,7 +17,7 @@ time_limit_s = 300
 containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
 
 [sources.prometheus]
-url = "http://127.0.0.1:9090"
+url = "http://127.0.0.1:19090"
 jobs = { api = "api", worker = "worker" }
 
 # Candidates for `uv run python -m sre_agent.benchmark`.
