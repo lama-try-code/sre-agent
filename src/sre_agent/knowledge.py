@@ -90,35 +90,43 @@ def build_knowledge_tools(adapters: dict[str, Any]) -> list[StructuredTool]:
 
     def search_knowledge_base(query: str) -> list[dict[str, Any]]:
         # shortcut: one query per word; fine for a team's Runbooks, use fts5vocab if the base grows large
-        words = list(dict.fromkeys(w for w in re.findall(r"\w+", noise.sub(" ", query).lower()) if w not in STOPWORDS))
-        if not words:
+        terms = {}  # what counts as one word -> how FTS5 looks for it
+        for word in re.findall(r"\w*[^\W_]\w*", noise.sub(" ", query)):
+            if word.lower() not in STOPWORDS:
+                # tools and Runbooks join an identifier's words differently: oom_killed, OOMKilled
+                apart = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_+", " ", word).strip().lower()
+                terms[apart.replace(" ", "")] = f'"{apart}" OR "{apart.replace(" ", "")}"'
+        # a missing number (exit code, signal) does not count against a section: Runbooks rarely give every value
+        expected = {w for w in terms if not w.isdigit()}
+        if not terms:
             return []
 
         def read(con: sqlite3.Connection) -> list[dict[str, Any]]:
-            hits: dict[int, int] = {}
-            for word in words:
-                for (rowid,) in con.execute("SELECT rowid FROM sections WHERE sections MATCH ?", (f'"{word}"',)):
-                    hits[rowid] = hits.get(rowid, 0) + 1
+            hits: dict[int, set[str]] = {}
+            for word, spellings in terms.items():
+                for (rowid,) in con.execute("SELECT rowid FROM sections WHERE sections MATCH ?", (spellings,)):
+                    hits.setdefault(rowid, set()).add(word)
             rows = con.execute(
                 "SELECT rowid AS section, heading, kind, source, reviewer FROM sections WHERE sections MATCH ? ORDER BY bm25(sections)",
-                (" OR ".join(f'"{w}"' for w in words),),
+                (" OR ".join(terms.values()),),
             )
-            relevant = [dict(r) | {"relevance": round(hits[r["section"]] / len(words), 2)}
-                        for r in rows if hits[r["section"]] / len(words) > MIN_RELEVANCE]
+            share = {rowid: len(found_words) / len(found_words | expected) for rowid, found_words in hits.items()}
+            relevant = [dict(r) | {"relevance": round(share[r["section"]], 2)} for r in rows if share[r["section"]] > MIN_RELEVANCE]
             return relevant[:MAX_RESULTS]
 
         results = _query(kb, read)
         found.update({r["section"]: (r["source"], r["heading"]) for r in results})
         return results
 
-    def read_document_section(section: int) -> dict[str, Any]:
+    def read_document(section: int) -> list[dict[str, Any]]:
         if section not in found:
             raise ValueError(f"section {section} was not returned by a search; search first")
-        row = _query(kb, lambda con: con.execute(
-            "SELECT heading, kind, source, reviewer, body AS quote FROM sections WHERE rowid = ?", (section,)).fetchone())
-        if row is None or (row["source"], row["heading"]) != found[section]:
+        rows = _query(kb, lambda con: con.execute(
+            "SELECT rowid, heading, kind, source, reviewer, body AS quote FROM sections WHERE source = ? ORDER BY rowid",
+            (found[section][0],)).fetchall())
+        if (section, found[section][1]) not in [(r["rowid"], r["heading"]) for r in rows]:
             raise ValueError(f"section {section} changed since the search; search again")
-        return dict(row)
+        return [{k: r[k] for k in r.keys() if k != "rowid"} for r in rows]  # noqa: SIM118 - sqlite3.Row iterates values
 
     return [
         StructuredTool.from_function(
@@ -127,8 +135,8 @@ def build_knowledge_tools(adapters: dict[str, Any]) -> list[StructuredTool]:
             "reviewer and relevance (the share of the words found). No Precedent when nothing is relevant enough.",
         ),
         StructuredTool.from_function(
-            read_document_section,
-            description="The exact text of one section, by the `section` number a search returned. Records one Citation.",
+            read_document,
+            description="The whole document that holds a `section` a search returned: every section with its exact text and its own Citation id.",
         ),
     ]
 

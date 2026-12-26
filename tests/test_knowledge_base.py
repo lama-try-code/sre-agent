@@ -52,6 +52,25 @@ def test_search_matches_word_forms_and_exact_error_strings(kb):
     assert search("ENOSPC: no space left on device")[0]["source"] == "disk.md"
 
 
+@pytest.mark.parametrize(("written", "query"), [
+    ("OOMKilled", "oom_killed"), ("oom_killed", "OOMKilled"), ("exitCode", "exit_code"), ("OOMKilled", "api oom_killed 9")])
+def test_an_identifier_is_found_however_its_words_are_joined(tmp_path, written, query):
+    (tmp_path / "memory.md").write_text(f"# Memory\n\nDocker shows `{written}`.\n", encoding="utf-8")
+    load_runbooks(tmp_path / "kb.db", tmp_path / "memory.md")
+    docker = DockerSource({"api": "sandbox-api-1"})
+    search = {t.name: t.func for t in build_knowledge_tools({"knowledge_base": KnowledgeSource(tmp_path / "kb.db"), "docker": docker})}["search_knowledge_base"]
+
+    assert [s["source"] for s in search(query)] == ["memory.md"]
+
+
+def test_a_number_counts_when_found_and_not_against_a_section_when_missing(kb):
+    search = tools(kb)["search_knowledge_base"]
+
+    assert search("stopped 9")[0]["relevance"] == 1.0
+    assert search("stopped finished_at 0")[0]["relevance"] == 0.67
+    assert search("certificate 0") == []  # a number is not enough to outweigh the missing word
+
+
 def test_service_names_and_timestamps_copied_from_the_board_do_not_hide_a_match(kb):
     docker = DockerSource({"api": "sandbox-api-1"})
     search = {t.name: t.func for t in build_knowledge_tools({"knowledge_base": kb, "docker": docker})}["search_knowledge_base"]
@@ -60,24 +79,26 @@ def test_service_names_and_timestamps_copied_from_the_board_do_not_hide_a_match(
     assert search("api") == []  # a service name alone matches nothing
 
 
-@pytest.mark.parametrize("query", ["certificate expired on api", 'x" OR stopped NEAR(', "", "the of and"])
+@pytest.mark.parametrize("query", ["certificate expired on api", 'x" OR stopped NEAR(', "", "the of and", "_ __"])
 def test_nothing_relevant_enough_is_no_precedent(kb, query):
     assert tools(kb)["search_knowledge_base"](query) == []
 
 
-def test_reading_a_found_section_gives_its_exact_text(kb):
+def test_reading_gives_every_section_of_that_document_with_its_exact_text(kb):
     t = tools(kb)
     section = t["search_knowledge_base"]("container stopped")[0]["section"]
 
-    read = t["read_document_section"](section)
+    signs, response = t["read_document"](section)
 
-    assert read["quote"] == "The container state is `stopped` with exit code 0, while `up` was 1 before."
-    assert (read["kind"], read["source"], read["reviewer"]) == ("runbook", "stopped.md", "Lam Do")
+    assert signs["quote"] == "The container state is `stopped` with exit code 0, while `up` was 1 before."
+    assert (signs["kind"], signs["source"], signs["reviewer"]) == ("runbook", "stopped.md", "Lam Do")
+    assert (response["heading"], response["quote"]) == (
+        "Service container stopped: Response", "Start the container again with your compose tooling.")
 
 
 def test_a_section_no_search_returned_cannot_be_read(kb):
     with pytest.raises(ValueError, match="search first"):
-        tools(kb)["read_document_section"](1)
+        tools(kb)["read_document"](1)
 
 
 def test_loading_again_replaces_a_runbook_instead_of_duplicating_it(kb, tmp_path):
@@ -117,7 +138,7 @@ def test_a_section_that_a_reload_replaced_between_search_and_read_is_an_error_no
     load_runbooks(kb.path, tmp_path / "other.md")
 
     with pytest.raises(ValueError, match="changed"):
-        t["read_document_section"](section)
+        t["read_document"](section)
 
 
 def test_a_file_is_read_with_its_bom_and_front_matter_left_out(tmp_path):

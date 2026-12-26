@@ -109,9 +109,10 @@ class TriageReport(BaseModel):
         gate = bullets([
             f"{_literal(g.hypothesis)}: {g.verdict} ({g.label}). Evidence: {', '.join(g.evidence_ids) or 'none'}. "
             f"Citations: {', '.join(g.citation_ids) or 'none'}." for g in self.gate])
+        cited = {i for f in self.findings for i in f.citation_ids}  # a document is read whole; the JSON report keeps the rest
         citations = bullets([
             f"{c.id} ({c.kind}, `{c.source.replace('`', "'")}`, {_literal(c.heading)}, reviewed by {_literal(c.reviewer or 'not recorded')}):\n\n"
-            + "\n".join(f"  > {line}" for line in c.quote.splitlines()) + "\n" for c in self.citations])
+            + "\n".join(f"  > {line}" for line in c.quote.splitlines()) + "\n" for c in self.citations if c.id in cited])
         return (
             "# Triage Report\n\n"
             f"**Alerts:** {', '.join(map(_literal, self.alert_titles))}\n\n"

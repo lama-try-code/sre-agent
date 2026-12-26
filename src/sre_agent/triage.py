@@ -210,7 +210,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 messages.append(ToolMessage(result, tool_call_id=call["id"]))
         entries = {e.id: e for e in board}
         # its own reads only: a passage read for another Hypothesis says nothing about this one
-        citable = {c.id for c in citations if specialist != "knowledge" or json.dumps(compact_citations([c])[0]) in results}
+        citable = {c.id for c in citations if specialist != "knowledge" or any(json.dumps(compact_citations([c])[0]) in r for r in results)}
         finding = (reply and read_finding(asked, reply, set(entries), citable)) or asked.model_copy(
             update={"rationale": "The Specialist's reply was not a readable Finding."})
         if unknown := cited_ids(reply) - entries.keys() - {c.id for c in citations}:
@@ -254,12 +254,15 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             board.append(ev)
             raw[ev.id] = result.raw
             return json.dumps(compact_evidence([ev])[0])
-        if t.name == "read_document_section":
-            known = next((c for c in citations if (c.source, c.heading, c.quote) == (result["source"], result["heading"], result["quote"])), None)
-            if known is None:
-                known = Citation(id=f"C{len(citations) + 1}", tool=t.name, timestamp=datetime.now(UTC), **result)
-                citations.append(known)
-            return json.dumps(compact_citations([known])[0])
+        if t.name == "read_document":
+            read = []
+            for part in result:
+                known = next((c for c in citations if (c.source, c.heading, c.quote) == (part["source"], part["heading"], part["quote"])), None)
+                if known is None:
+                    known = Citation(id=f"C{len(citations) + 1}", tool=t.name, timestamp=datetime.now(UTC), **part)
+                    citations.append(known)
+                read.append(known)
+            return json.dumps(compact_citations(read))
         return json.dumps(result) if result else NO_PRECEDENT
 
     def first_look() -> tuple[list[Evidence], dict[str, Any]]:

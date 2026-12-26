@@ -18,7 +18,7 @@ RUNBOOK = """# Service container stopped
 The container state is `stopped` with exit code 0.
 """
 SEARCH = ("search_knowledge_base", {"query": "container stopped"})
-READ = ("read_document_section", {"section": 1})
+READ = ("read_document", {"section": 1})
 
 
 @pytest.fixture
@@ -240,13 +240,26 @@ def test_no_further_documentation_is_read_once_a_hypothesis_passes(sources):
     assert (report.root_cause, [f.specialist for f in report.findings]) == ("api stopped", ["infra", "infra", "knowledge"])
 
 
+def test_a_whole_document_is_read_but_the_report_quotes_only_the_cited_section(sources, tmp_path):
+    (tmp_path / "stopped.md").write_text(RUNBOOK + "\n## Response\n\nStart it again.\n", encoding="utf-8")
+    load_runbooks(sources["knowledge_base"].path, tmp_path / "stopped.md")
+
+    # the search finds Signs; Response was read with it and is the one cited
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C2"]))
+
+    assert report.verdict == "supported"
+    assert [c.heading for c in report.citations] == ["Service container stopped: Signs", "Service container stopped: Response"]
+    md = report.to_markdown()
+    assert "> Start it again." in md and "> The container state is" not in md
+
+
 def test_two_sections_with_the_same_heading_keep_their_own_quotes(sources, tmp_path):
     (tmp_path / "twice.md").write_text("# Twice\n\n## Signs\n\nqueue alpha grows\n\n## Signs\n\nqueue beta grows\n", encoding="utf-8")
     load_runbooks(sources["knowledge_base"].path, tmp_path / "twice.md")
 
     report = run(
         sources, ask("knowledge", "api stopped", "c1"), call(("search_knowledge_base", {"query": "queue grows"})),
-        call(("read_document_section", {"section": 2})), call(("read_document_section", {"section": 3})),
+        call(("read_document", {"section": 2})),
         finding("inconclusive"), done())
 
     assert [c.quote for c in report.citations] == ["queue alpha grows", "queue beta grows"]

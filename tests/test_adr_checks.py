@@ -31,4 +31,4 @@ def test_specialists_get_only_their_own_read_tools():
     sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.was_up(), "knowledge_base": KnowledgeSource("kb.db")}
 
     assert {t.name for t in build_infra_tools(sources, fx.ALERT_START)} == {"service_status", "restart_count"}
-    assert {t.name for t in build_knowledge_tools(sources)} == {"search_knowledge_base", "read_document_section"}
+    assert {t.name for t in build_knowledge_tools(sources)} == {"search_knowledge_base", "read_document"}
