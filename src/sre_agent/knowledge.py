@@ -16,7 +16,7 @@ from langchain_core.tools import StructuredTool
 MIN_RELEVANCE = 0.5
 MAX_RESULTS = 5
 STOPWORDS = frozenset(["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "in", "is", "it", "its", "not", "of", "on", "or", "that", "the", "to", "was", "were", "with"])
-TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d\S*")
+TIMESTAMP = r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d\S*"
 
 
 @dataclass(frozen=True)
@@ -28,37 +28,55 @@ class KnowledgeSource:
 def load_runbooks(db: Path, path: Path, reviewer: str | None = None) -> int:
     """Load one Markdown Runbook, or every one under a folder; a Runbook loaded before is replaced.
     Returns the number of Runbooks."""
-    files = sorted(path.rglob("*.md")) if path.is_dir() else [path]
+    files = sorted(f for f in path.rglob("*.md") if f.is_file()) if path.is_dir() else [path]
     if not files:
         raise ValueError(f"no Markdown files in {path}")
-    if not path.exists():
-        raise ValueError(f"{path} does not exist")
     root = path if path.is_dir() else path.parent
-    with closing(sqlite3.connect(db)) as con, con:
-        con.execute(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS sections USING fts5"
-            "(heading, body, kind UNINDEXED, source UNINDEXED, reviewer UNINDEXED, tokenize = 'porter unicode61')"
-        )
-        for file in files:
-            source = file.relative_to(root).as_posix()
-            con.execute("DELETE FROM sections WHERE source = ?", (source,))
-            con.executemany(
-                "INSERT INTO sections (heading, body, kind, source, reviewer) VALUES (?, ?, 'runbook', ?, ?)",
-                [(heading, body, source, reviewer) for heading, body in _sections(file)],
+    runbooks = {file.relative_to(root).as_posix(): _sections(file) for file in files}  # all readable before any is stored
+    try:
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS sections USING fts5"
+                "(heading, body, kind UNINDEXED, source UNINDEXED, reviewer UNINDEXED, tokenize = 'porter unicode61')"
             )
-    return len(files)
+            for source, sections in runbooks.items():
+                con.execute("DELETE FROM sections WHERE source = ?", (source,))
+                con.executemany(
+                    "INSERT INTO sections (heading, body, kind, source, reviewer) VALUES (?, ?, 'runbook', ?, ?)",
+                    [(heading, body, source, reviewer) for heading, body in sections],
+                )
+    except sqlite3.Error as e:
+        raise ValueError(f"Knowledge Base {db} could not be written: {e}") from e
+    return len(runbooks)
 
 
 def _sections(file: Path) -> list[tuple[str, str]]:
+    try:
+        text = file.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise ValueError(f"{file} could not be read: {e.strerror}") from e
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{file} is not UTF-8 text") from e
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.DOTALL)  # YAML front matter
+    if text.lstrip().startswith("# Triage Report"):
+        raise ValueError(f"{file} is a Triage Report; it is not reviewed documentation until a person accepts it (ADR-0006)")
     # shortcut: a line starting with "## " inside a code block also splits; use a Markdown parser if Runbooks need it
-    intro, *parts = re.split(r"^## ", file.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    intro, *parts = re.split(r"^## ", text, flags=re.MULTILINE)
     title_line, _, intro_body = intro.strip().partition("\n")
     title = title_line.removeprefix("# ").strip() or file.stem
     sections = [(title, intro_body.strip())]
     for part in parts:
         heading, _, body = part.partition("\n")
         sections.append((f"{title}: {heading.strip()}", body.strip()))
-    return [(heading, body) for heading, body in sections if body]
+    sections = [(heading, body) for heading, body in sections if body]
+    if not sections:
+        raise ValueError(f"{file} has no text under a heading")
+    return sections
+
+
+def check_knowledge_base(kb: KnowledgeSource) -> None:
+    """Raise ValueError when nothing can be read from it, so it is not mistaken for missing documentation."""
+    _query(kb, lambda con: con.execute("SELECT rowid FROM sections LIMIT 1").fetchone())
 
 
 def build_knowledge_tools(adapters: dict[str, Any]) -> list[StructuredTool]:
@@ -66,12 +84,13 @@ def build_knowledge_tools(adapters: dict[str, Any]) -> list[StructuredTool]:
     if kb is None:
         return []
     # Agents copy whole board entries into a query. A service's name and a time say nothing about what went wrong.
-    services = {name.lower() for a in adapters.values() for name in (getattr(a, "services", None) or getattr(a, "jobs", None) or ())}
-    found: set[int] = set()  # only a section a search judged relevant can be read, and so cited
+    services = [name for a in adapters.values() for name in (getattr(a, "services", None) or getattr(a, "jobs", None) or ())]
+    noise = re.compile("|".join([TIMESTAMP, *(rf"(?<![\w-]){re.escape(name)}(?![\w-])" for name in services)]), re.IGNORECASE)
+    found: dict[int, tuple[str, str]] = {}  # only a section a search judged relevant can be read, and so cited
 
     def search_knowledge_base(query: str) -> list[dict[str, Any]]:
         # shortcut: one query per word; fine for a team's Runbooks, use fts5vocab if the base grows large
-        words = list(dict.fromkeys(w for w in re.findall(r"\w+", TIMESTAMP.sub(" ", query.lower())) if w not in STOPWORDS | services))
+        words = list(dict.fromkeys(w for w in re.findall(r"\w+", noise.sub(" ", query).lower()) if w not in STOPWORDS))
         if not words:
             return []
 
@@ -86,17 +105,20 @@ def build_knowledge_tools(adapters: dict[str, Any]) -> list[StructuredTool]:
             )
             relevant = [dict(r) | {"relevance": round(hits[r["section"]] / len(words), 2)}
                         for r in rows if hits[r["section"]] / len(words) > MIN_RELEVANCE]
-            return sorted(relevant, key=lambda r: -r["relevance"])[:MAX_RESULTS]  # stable: BM25 breaks ties
+            return relevant[:MAX_RESULTS]
 
         results = _query(kb, read)
-        found.update(r["section"] for r in results)
+        found.update({r["section"]: (r["source"], r["heading"]) for r in results})
         return results
 
     def read_document_section(section: int) -> dict[str, Any]:
         if section not in found:
             raise ValueError(f"section {section} was not returned by a search; search first")
-        return _query(kb, lambda con: dict(con.execute(
-            "SELECT heading, kind, source, reviewer, body AS quote FROM sections WHERE rowid = ?", (section,)).fetchone()))
+        row = _query(kb, lambda con: con.execute(
+            "SELECT heading, kind, source, reviewer, body AS quote FROM sections WHERE rowid = ?", (section,)).fetchone())
+        if row is None or (row["source"], row["heading"]) != found[section]:
+            raise ValueError(f"section {section} changed since the search; search again")
+        return dict(row)
 
     return [
         StructuredTool.from_function(

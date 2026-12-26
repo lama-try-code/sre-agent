@@ -17,10 +17,17 @@ Verdict = Literal["supported", "refuted", "inconclusive"]
 class Finding(BaseModel):
     specialist: str
     hypothesis: str
+    service: str = ""  # the Hypothesis's own parts, as the Supervisor sent them
+    state_or_change: str = ""
     verdict: Verdict
     evidence_ids: list[str] = []
     citation_ids: list[str] = []
     rationale: str
+
+    @property
+    def about(self) -> str:
+        """What the Hypothesis claims, whatever its case, spacing or the signal used to test it."""
+        return " ".join((f"{self.service} {self.state_or_change}".strip() or self.hypothesis).casefold().split())
 
 
 class Evidence(BaseModel):
@@ -85,7 +92,7 @@ class TriageReport(BaseModel):
 
         root = _literal(self.root_cause) if self.root_cause else "No root cause determined."
         findings = "\n".join(
-            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale} Evidence: {', '.join(f.evidence_ids) or 'none'}."
+            f"- **{f.specialist}**: {_literal(f.hypothesis)} -> {f.verdict}. {_literal(f.rationale)} Evidence: {', '.join(f.evidence_ids) or 'none'}."
             + (f" Citations: {', '.join(f.citation_ids)}." if f.citation_ids else "") for f in self.findings
         ) or "- none"
         def compact(value: object) -> str:

@@ -100,3 +100,47 @@ def test_a_missing_knowledge_base_is_a_readable_error_not_a_new_empty_file(tmp_p
     with pytest.raises(ValueError, match="Knowledge Base"):
         tools(KnowledgeSource(tmp_path / "none.db"))["search_knowledge_base"]("container stopped")
     assert not (tmp_path / "none.db").exists()
+
+
+def test_a_service_name_with_punctuation_does_not_hide_a_match(kb):
+    docker = DockerSource({"order-api": "c"})
+    search = {t.name: t.func for t in build_knowledge_tools({"knowledge_base": kb, "docker": docker})}["search_knowledge_base"]
+
+    assert search("order-api stopped")[0]["source"] == "stopped.md"
+
+
+def test_a_section_that_a_reload_replaced_between_search_and_read_is_an_error_not_another_passage(kb, tmp_path):
+    t = tools(kb)
+    section = t["search_knowledge_base"]("ENOSPC no space left")[0]["section"]
+    (tmp_path / "other.md").write_text("# Certificate expiry\n\nRenew it.\n", encoding="utf-8")
+    kb.path.unlink()
+    load_runbooks(kb.path, tmp_path / "other.md")
+
+    with pytest.raises(ValueError, match="changed"):
+        t["read_document_section"](section)
+
+
+def test_a_file_is_read_with_its_bom_and_front_matter_left_out(tmp_path):
+    (tmp_path / "r.md").write_text("---\nowner: sre\n---\n# Stopped\n\nThe container stopped.\n", encoding="utf-8-sig")
+    load_runbooks(tmp_path / "kb.db", tmp_path / "r.md")
+
+    assert tools(KnowledgeSource(tmp_path / "kb.db"))["search_knowledge_base"]("container stopped")[0]["heading"] == "Stopped"
+
+
+@pytest.mark.parametrize(("content", "reason"), [
+    (b"", "no text"),
+    ("# Stopped\n\ntext".encode("utf-16"), "UTF-8"),
+    (b"# Triage Report\n\n**Verdict:** supported\n", "reviewed"),  # ADR-0006
+])
+def test_a_file_that_cannot_be_reviewed_documentation_is_refused_by_name(tmp_path, content, reason):
+    (tmp_path / "r.md").write_bytes(content)
+
+    with pytest.raises(ValueError, match=f"r.md.*{reason}"):
+        load_runbooks(tmp_path / "kb.db", tmp_path / "r.md")
+
+
+def test_a_corrupt_database_is_a_readable_error_when_loading(kb, tmp_path):
+    kb.path.write_bytes(b"not a database, just some text that is long enough")
+
+    with pytest.raises(ValueError, match="kb.db"):
+        load_runbooks(kb.path, tmp_path / "runbooks")

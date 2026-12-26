@@ -21,6 +21,8 @@ BASELINE_BEFORE_ALERT = timedelta(minutes=5)
 RESTART_WINDOW = "15m"
 SOURCE_TIMEOUT_S = 10
 RESTART_WINDOW_TD = timedelta(minutes=15)
+# How a Hypothesis words a state that is nothing wrong; true or not, it explains no Alert.
+NORMAL_STATES = {"running", "is running", "healthy", "is healthy"}
 
 
 @dataclass(frozen=True)

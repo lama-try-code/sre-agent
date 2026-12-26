@@ -22,7 +22,8 @@ containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
 url = "http://127.0.0.1:19090"
 jobs = { api = "api", worker = "worker" }
 
-# Filled by `sre-agent kb load sandbox/runbooks`.
+# Filled by `sre-agent kb load sandbox/runbooks --reviewer "<who vetted them>"`. To drop a deleted Runbook,
+# delete knowledge.db and load again.
 [sources.knowledge_base]
 path = "knowledge.db"
 

@@ -136,3 +136,101 @@ def test_asking_again_cannot_overturn_documentation_that_refuted_the_hypothesis(
 
     assert (report.verdict, report.root_cause) == ("inconclusive", None)
     assert [(g.verdict, g.label) for g in report.gate] == [("inconclusive", "contradicted, findings disagree")]
+
+
+def two_services(sources):
+    """api runs normally (E1); worker is stopped (E2)."""
+    states = {"a": fx.load("docker_inspect_api_running.json"), "w": fx.load("docker_inspect_api_stopped.json")}
+    return sources | {"docker": fx.DockerSource({"api": "a", "worker": "w"}, inspect=states.get)}
+
+
+@pytest.mark.parametrize("hypothesis", ["api stopped", "postgres stopped"])
+def test_evidence_about_another_service_supports_nothing(sources, hypothesis):
+    report = run(two_services(sources), ask("infra", hypothesis, "c1"), finding("supported", ["E1", "E2"]), done())
+
+    assert [f.verdict for f in report.findings] == ["inconclusive"]
+    assert report.gate == []
+
+
+def test_a_citation_read_for_one_hypothesis_does_not_back_another_without_a_new_search(sources):
+    report = run(
+        sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("inconclusive", ["E1"], ["C1"]),
+        ask("infra", "api disk full", "c2"), finding("supported", ["E1"]),
+        call(READ), finding("supported", ["E1"], ["C1"]), done())
+
+    assert report.root_cause is None
+
+
+@pytest.mark.parametrize("args", [
+    {"service": "API", "state_or_change": "Stopped", "signal": ""},
+    {"service": "api", "state_or_change": "stopped", "signal": "container state"},
+])
+def test_rewording_a_refuted_hypothesis_does_not_escape_the_refutation(sources, args):
+    again = AIMessage(content="", tool_calls=[{"name": "ask_knowledge", "args": args, "id": "c2"}])
+    report = run(
+        sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("refuted", ["E1"], ["C1"]),
+        again, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]), done())
+
+    assert [g.label for g in report.gate] == ["contradicted, findings disagree"]
+
+
+def test_a_refuted_hypothesis_is_not_a_lead(sources):
+    report = run(
+        sources, ask("infra", "api crashed", "c1"), finding("refuted", ["E1"]),
+        ask("knowledge", "api crashed", "c2"), call(SEARCH), call(READ), finding("inconclusive", [], ["C1"]), done())
+
+    assert report.gate == []
+
+
+def test_a_call_to_an_unknown_tool_next_to_a_valid_one_does_not_lose_the_report(sources):
+    both = AIMessage(content="", tool_calls=[*INFRA_SUPPORTED[0].tool_calls, {"name": "infra", "args": {}, "id": "x"}])
+
+    report = run(sources, both, finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.stop_reason == "gate_passed"
+    assert len(report.findings) == 2
+
+
+@pytest.mark.parametrize("content", [b"", b"not a database, just some text that is long enough"])
+def test_an_unreadable_knowledge_base_is_reported_as_not_checked(sources, content):
+    sources["knowledge_base"].path.write_bytes(content)
+
+    report = run(sources, *INFRA_SUPPORTED, done())
+
+    assert "knowledge_base" in report.sources_not_checked
+    assert any("Knowledge Base" in p for p in report.model_problems)
+
+
+def test_ids_that_are_not_on_the_board_are_named_in_the_report(sources):
+    report = run(sources, ask("infra", "api stopped", "c1"), finding("supported", ["E1", "E99"]), finding("inconclusive"), done())
+
+    assert "infra: cited ids that are not on the board: E99" in report.model_problems
+
+
+def test_no_precedent_is_stated_by_code_even_when_the_model_does_not_say_it(sources):
+    report = run(
+        sources, *INFRA_SUPPORTED,
+        call(("search_knowledge_base", {"query": "certificate expired"})), finding("inconclusive"), done())
+
+    assert report.findings[-1].rationale.startswith("No Precedent")
+
+
+def test_no_further_documentation_is_read_once_a_hypothesis_passes(sources):
+    both = AIMessage(content="", tool_calls=[*INFRA_SUPPORTED[0].tool_calls, *ask("infra", "api down", "c2").tool_calls])
+
+    report = run(sources, both, finding("supported", ["E1"]), finding("supported", ["E1"]),
+                 call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert (report.root_cause, [f.specialist for f in report.findings]) == ("api stopped", ["infra", "infra", "knowledge"])
+
+
+def test_two_sections_with_the_same_heading_keep_their_own_quotes(sources, tmp_path):
+    (tmp_path / "twice.md").write_text("# Twice\n\n## Signs\n\nqueue alpha grows\n\n## Signs\n\nqueue beta grows\n", encoding="utf-8")
+    load_runbooks(sources["knowledge_base"].path, tmp_path / "twice.md")
+
+    report = run(
+        sources, ask("knowledge", "api stopped", "c1"), call(("search_knowledge_base", {"query": "queue grows"})),
+        call(("read_document_section", {"section": 2})), call(("read_document_section", {"section": 3})),
+        finding("inconclusive"), done())
+
+    assert [c.quote for c in report.citations] == ["queue alpha grows", "queue beta grows"]
