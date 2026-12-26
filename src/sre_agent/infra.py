@@ -117,6 +117,10 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
     prom = p if isinstance(p := adapters.get("prometheus"), PrometheusSource) else None
     baseline_at = alert_start - BASELINE_BEFORE_ALERT
     latest_onset = (last_alert_start or alert_start) + ONSET_SLACK
+
+    def restarts(service: str, at: datetime) -> tuple[float | None, Any]:
+        return prom.value(f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])', at)
+
     tools = []
 
     def args_for(services: dict[str, str]):
@@ -146,13 +150,17 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             too_old = down_since is not None and down_since < alert_start - ONSET_LOOKBACK
             # the baseline must be from before the symptom, and the Alert may have fired or been typed long after it
             compared_at = min(baseline_at, down_since - BASELINE_BEFORE_ALERT) if down_since and down_since <= baseline_at and not too_old else baseline_at
-            baseline, up_at_alert = None, None
+            # Docker restarted it before this exit too, so this exit may be one of a loop
+            in_loop = data["restart_count"] > running and data["state"] != "stopped"
+            baseline, up_at_alert, restarts_long_before = None, None, None
             if prom and service in prom.jobs:
                 up_query = f'up{{job="{prom.jobs[service]}"}}'
                 try:
                     up, raw["prometheus_up_baseline"] = prom.value(up_query, compared_at)
                     if down_since and down_since < alert_start - ONSET_SLACK:
                         up_at_alert, raw["prometheus_up_at_alert"] = prom.value(up_query, min(observed_at, latest_onset))
+                    if in_loop:
+                        restarts_long_before, raw["prometheus_restarts_long_before"] = restarts(service, alert_start - ONSET_LOOKBACK)
                     baseline = {"up": up}
                 except (ValueError, KeyError, OSError) as e:  # keep the Docker reading without its history
                     baseline = {"error": f"baseline unavailable: {e}"}
@@ -160,9 +168,12 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
 
             def exit_onset() -> Onset:
                 """When the container's last exit happened, as far as `up` before the Alert and the finish time tell."""
-                if too_old:
+                # `up` cannot answer this: a service in a crash loop is up between two crashes
+                if too_old or restarts_long_before:
                     return "long before the Alert"
                 if up_before is None or up_at_alert == 1:  # up at the Alert: another container serves this job now
+                    return "unknown"
+                if in_loop and restarts_long_before is None:
                     return "unknown"
                 if up_before != 1 or (running and exited_at and exited_at <= baseline_at):  # it was up again by then
                     return "same before the Alert"
@@ -199,11 +210,11 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
     if prom:
 
         def restart_count(service: str) -> Reading:
-            query = f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])'
             # The window ends at the Alert, not now: a late triage still sees what led to it, and not what came after.
             observed_at = min(datetime.now(UTC), latest_onset)
-            now, raw_now = prom.value(query, observed_at)
-            before, raw_before = prom.value(query, baseline_at)
+            now, raw_now = restarts(service, observed_at)
+            before, raw_before = restarts(service, baseline_at)
+            long_before, raw_long_before = restarts(service, alert_start - ONSET_LOOKBACK)
             instances = {r["metric"].get("instance") for raw in (raw_now, raw_before) for r in raw["data"]["result"]}
             if len(instances) > 1:
                 raise ValueError(f"current and baseline come from different instances: {sorted(map(str, instances))}")
@@ -211,7 +222,9 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             # shortcut: one restart shortly before the baseline hides one new restart (1 and 1); read the restart times
             # themselves when a planned restart next to an incident turns out to be common
             onset: Onset = "unknown" if before is None else "new" if (now or 0) > before else "same before the Alert"
-            return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before}, observed_at, baseline_at,
+            if long_before:  # a steady loop counts 3 in one window and 4 in the next, which is no change
+                onset = "long before the Alert"
+            return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before, "long_before": raw_long_before}, observed_at, baseline_at,
                            {"restarted": onset} if now else {})
 
         tools.append(StructuredTool.from_function(

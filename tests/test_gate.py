@@ -439,3 +439,11 @@ def test_a_citation_id_is_never_given_to_another_passage(sources):
                  ask("knowledge", "api stopped", "c2"), call(SEARCH), call(READ), finding("inconclusive", [], ["C2"]), done())
 
     assert [c.id for c in report.citations] == ["C2"]
+
+
+def test_evidence_and_citation_pass_in_whichever_order_the_specialists_are_asked(sources):
+    # the first look put E1 on the board, so the Knowledge Specialist has Evidence to compare the Runbook with
+    report = run(sources, ask("knowledge", "api stopped", "c1"), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert (report.root_cause, report.stop_reason) == ("api stopped", "gate_passed")
+    assert [(g.label, g.evidence_ids, g.citation_ids) for g in report.gate] == [("passed", ["E1"], ["C1"])]

@@ -26,11 +26,14 @@ def docker(fixture: str) -> DockerSource:
 
 
 def prometheus(recorded: dict[str, tuple[str, str]]) -> PrometheusSource:
-    """Answers only the exact recorded queries; a baseline must be read five minutes before the Alert."""
+    """Answers only the exact recorded queries; a baseline must be read five minutes before the Alert. Nothing was
+    recorded an hour before it."""
 
     def fetch(query: str, at: datetime):
         assert query in recorded, query
         before, after = recorded[query]
+        if at == ALERT_START - timedelta(hours=1):
+            return load("prometheus_empty.json")
         if at < ALERT_START:
             assert at == ALERT_START - timedelta(minutes=5)
             payload = load(before)
@@ -42,9 +45,13 @@ def prometheus(recorded: dict[str, tuple[str, str]]) -> PrometheusSource:
 
 
 def was_up(value: str | None = "1") -> PrometheusSource:
-    """`up` had this value before the Alert, whenever that was; None is a job with no history."""
-    result = [] if value is None else [{"metric": {"instance": "api:8000"}, "value": [0, value]}]
-    return PrometheusSource("http://prom", {"api": "api"}, fetch=lambda query, at: {"status": "success", "data": {"resultType": "vector", "result": result}})
+    """`up` had this value before the Alert, whenever that was, and nothing restarted; None is a job with no history."""
+
+    def fetch(query, at):
+        result = [] if value is None else [{"metric": {"instance": "api:8000"}, "value": [0, "0" if query.startswith("changes(") else value]}]
+        return {"status": "success", "data": {"resultType": "vector", "result": result}}
+
+    return PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
 
 
 def run(tools, name: str, **args):
@@ -193,3 +200,38 @@ def test_a_restart_just_before_the_alert_is_seen_by_a_late_triage():
 def test_a_prometheus_reply_that_is_not_an_object_is_an_adapter_error():
     with pytest.raises(ValueError, match="Prometheus"):
         PrometheusSource("http://p", {"api": "api"}, fetch=lambda q, at: None).value("up", ALERT_START)
+
+
+def crash_loop(every: int, since: int, alert_start: datetime):
+    """api exits every so many minutes, since that long before the Alert, and is back up 20 seconds later each time."""
+    first = ALERT_START - timedelta(minutes=since)
+    exits = [e for i in range(since // every + 1) if (e := first + i * timedelta(minutes=every)) <= alert_start]
+
+    def fetch(query, at):
+        if query.startswith("changes("):
+            value = sum(at - timedelta(minutes=15) < e + timedelta(seconds=20) <= at for e in exits)
+        else:
+            value = not any(e <= at < e + timedelta(seconds=20) for e in exits)
+        return {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {"instance": "i"}, "value": [0, str(int(value))]}]}}
+
+    [container] = load("docker_inspect_api_running.json")
+    container["RestartCount"] = len(exits)
+    container["State"]["FinishedAt"] = exits[-1].isoformat()
+    return {"docker": DockerSource({"api": "api"}, inspect=lambda _: [container]), "prometheus": PrometheusSource("http://p", {"api": "api"}, fetch=fetch)}
+
+
+@pytest.mark.parametrize("every", [3, 4, 6, 8])
+def test_a_crash_loop_that_has_run_for_hours_is_never_new(every):
+    for minute in range(60):  # wherever in the loop the Alert falls
+        alert_start = ALERT_START + timedelta(minutes=minute)
+        sources = crash_loop(every, 360 + minute, alert_start)
+        tools = build_infra_tools(sources, alert_start)
+        for name in ("service_status", "restart_count"):
+            assert run(tools, name, service="api").symptoms.get("restarted") != "new", (minute, name)
+
+
+def test_a_crash_loop_that_began_shortly_before_the_alert_is_new():
+    # an alert rule on restarts waits a while, so the loop is older than the baseline
+    tools = build_infra_tools(crash_loop(4, 20, ALERT_START), ALERT_START)
+
+    assert run(tools, "service_status", service="api").symptoms == {"restarted": "new"}
