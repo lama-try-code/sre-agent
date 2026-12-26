@@ -6,7 +6,7 @@ import operator
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, TypedDict, get_args
 
@@ -51,6 +51,7 @@ class TriageConfig:
     supervisor_prompt: str | None = None  # owner-written prompt file contents; none until provided
     infra_prompt: str | None = None
     knowledge_prompt: str | None = None
+    onset: dict[str, Any] = field(default_factory=dict)  # OnsetLimits for every service, and tables per service
 
 
 # Tool rounds one Specialist may take for one Hypothesis before it must answer.
@@ -122,7 +123,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     starts = [a.starts_at for a in alerts if a.status == "firing"] or [a.starts_at for a in alerts]
     # App tools arrive in a later ticket
     toolsets: dict[str, dict[str, StructuredTool]] = {
-        "infra": {t.name: t for t in build_infra_tools(adapters, min(starts), max(starts))},
+        "infra": {t.name: t for t in build_infra_tools(adapters, min(starts), max(starts), config.onset)},
         "knowledge": {t.name: t for t in build_knowledge_tools(adapters)},
     }
     prompts = {"infra": config.infra_prompt, "knowledge": config.knowledge_prompt}
@@ -256,7 +257,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         if isinstance(result, Reading):
             ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
                           data=result.data, baseline=result.baseline,
-                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptoms=result.symptoms)
+                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptoms=result.symptoms, began_at=result.began_at)
             board.append(ev)
             raw[ev.id] = result.raw
             return json.dumps(compact_evidence([ev])[0])
@@ -448,7 +449,7 @@ def next_checks(last: AnyMessage) -> list[str]:
 
 def compact_evidence(entries: list[Evidence]) -> list[dict[str, Any]]:
     """What an agent needs of each entry; small, because its context is."""
-    return [e.model_dump(mode="json", include={"id", "tool", "args", "data", "baseline", "symptom"}) for e in entries]
+    return [e.model_dump(mode="json", include={"id", "tool", "args", "data", "baseline", "symptom", "began_at"}) for e in entries]
 
 
 def compact_citations(entries: list[Citation]) -> list[dict[str, Any]]:

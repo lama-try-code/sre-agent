@@ -7,9 +7,10 @@ import tomllib
 from pathlib import Path
 
 from sre_agent.alert import alert_from_text, alerts_from_alertmanager
-from sre_agent.infra import DockerSource, PrometheusSource
+from sre_agent.docker import DockerSource
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.model import build_chat_model
+from sre_agent.prometheus import PrometheusSource
 from sre_agent.triage import TriageConfig, triage
 
 
@@ -47,6 +48,7 @@ def main(argv: list[str] | None = None) -> None:
         supervisor_prompt=_prompt(cfg, "supervisor"),
         infra_prompt=_prompt(cfg, "infra"),
         knowledge_prompt=_prompt(cfg, "knowledge"),
+        onset=cfg.get("onset", {}),
     )
     report = triage(alerts, config, model=build_chat_model(cfg["model"]), adapters=_adapters(cfg.get("sources", {})))
 

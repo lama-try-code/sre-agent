@@ -52,6 +52,7 @@ class Evidence(BaseModel):
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None = None  # the same for baseline
     symptoms: dict[str, Onset] = {}  # each thing data shows to be wrong, and when it began
+    began_at: datetime | None = None  # when the failure behind the symptoms began, as far as the history shows
 
     @computed_field
     @property
@@ -122,7 +123,8 @@ class TriageReport(BaseModel):
         evidence = "\n".join(
             f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
             f"baseline {compact(e.baseline)} at {when(e.baseline_at)}"
-            + (f", symptoms: {', '.join(f'{_literal(s)} ({onset})' for s, onset in e.symptoms.items())}" if e.symptoms else "") for e in self.evidence
+            + (f", symptoms: {', '.join(f'{_literal(s)} ({onset})' for s, onset in e.symptoms.items())}" if e.symptoms else "")
+            + (f", began at {when(e.began_at)}" if e.began_at else "") for e in self.evidence
         ) or "- none"
         gate = bullets([
             f"{_literal(g.hypothesis)}: {g.verdict} ({g.label}). Evidence: {', '.join(g.evidence_ids) or 'none'}. "

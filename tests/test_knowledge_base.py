@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from sre_agent.infra import DockerSource
+from sre_agent.docker import DockerSource
 from sre_agent.knowledge import (
     KnowledgeSource,
     build_knowledge_tools,

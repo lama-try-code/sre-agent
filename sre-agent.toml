@@ -13,6 +13,12 @@ base_url = "http://127.0.0.1:11434/v1"
 max_specialist_calls = 6
 time_limit_s = 300
 
+# What counts as the incident behind the Alert, in minutes. A service that fails at another pace gets its own
+# table, for example [onset.worker]. A longer gap joins separate incidents, so a new one can then look old.
+[onset]
+same_incident_gap_min = 15
+lookback_min = 60
+
 # Data sources. A source left out here is not queried and is listed as "not checked" in the report.
 # Service names on the left are the only ones the model may ask about.
 [sources.docker]

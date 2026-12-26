@@ -107,7 +107,7 @@ def _stopped_api_sources():
 
     return {
         "docker": fx.docker("docker_inspect_api_stopped.json"),
-        "prometheus": fx.prometheus(fx.UP | fx.RESTARTS),
+        "prometheus": fx.prometheus(starts=[fx.ALERT_START - timedelta(seconds=10)]),
     }, fx.ALERT_START
 
 
@@ -289,7 +289,7 @@ def test_malformed_hypothesis_is_retried_instead_of_crashing():
 def test_supported_on_evidence_that_never_left_its_baseline_is_downgraded():
     import test_infra_adapters as fx
 
-    sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.prometheus(fx.UP)}
+    sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.was_up()}
     alert = alert_from_text("api errors").model_copy(update={"starts_at": fx.ALERT_START})
     finding = {"verdict": "supported", "evidence_ids": ["E1"], "rationale": "it is running"}
     model = scripted(ask("infra", "api is running", "c1"), AIMessage(content=json.dumps(finding)), done())
@@ -307,6 +307,8 @@ def _api_state(**changes):
 
     [container] = fx.load("docker_inspect_api_running.json")
     container["RestartCount"] = changes.pop("RestartCount", container["RestartCount"])
+    if changes.get("Status") == "exited":  # Docker always records when
+        container["State"]["FinishedAt"] = datetime.now(UTC).isoformat()
     container["State"] |= changes
     return fx.DockerSource({"api": "api"}, inspect=lambda _: [container])
 

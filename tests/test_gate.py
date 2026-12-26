@@ -1,6 +1,7 @@
 """The Gate (ADR-0003) and the Knowledge step, through triage()."""
 
 import json
+from dataclasses import dataclass
 from datetime import timedelta
 
 import pytest
@@ -10,9 +11,11 @@ from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
 from sre_agent.gate import apply_gate
+from sre_agent.infra import ServiceState
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.onset import History
 from sre_agent.report import Evidence, Finding
-from sre_agent.triage import TriageConfig, triage
+from sre_agent.triage import TriageConfig, compact_evidence, triage
 
 RUNBOOK = """# Service container stopped
 
@@ -350,9 +353,7 @@ def test_only_cited_sections_stay_on_the_board(sources, tmp_path):
 
 
 def test_a_restart_only_prometheus_saw_can_support_the_hypothesis(sources):
-    count = {True: "1", False: "0"}  # `changes(...)`: one restart shortly before the Alert
-    sources |= {"docker": _container(), "prometheus": fx.PrometheusSource("http://prom", {"api": "api"}, fetch=lambda query, at: {
-        "status": "success", "data": {"result": [{"metric": {"instance": "i"}, "value": [0, count[at > fx.ALERT_START - timedelta(minutes=1)]]}]}})}
+    sources |= {"docker": _container(), "prometheus": fx.prometheus(starts=[fx.ALERT_START - timedelta(minutes=1)])}
 
     report = run(sources, ask("infra", "api restarts_15m is 1", "c1"), call(("restart_count", {"service": "api"})), finding("supported", ["E2"]), done())
 
@@ -379,10 +380,7 @@ def test_refuting_a_wrong_state_does_not_block_the_one_the_evidence_shows(source
 def _up_until(minutes, again_at=None):
     """`up` as Prometheus records it for a service that went down this long after the Alert started."""
     down, back = (fx.ALERT_START + timedelta(minutes=m) if m is not None else None for m in (minutes, again_at))
-    def fetch(query, at):
-        up = at < down or (back is not None and at >= back)
-        return {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {"instance": "i"}, "value": [0, str(int(up))]}]}}
-    return fx.PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
+    return fx.prometheus(lambda at: at < down or (back is not None and at >= back))
 
 
 @pytest.mark.parametrize(("minutes", "again_at", "root_cause"), [
@@ -447,3 +445,46 @@ def test_evidence_and_citation_pass_in_whichever_order_the_specialists_are_asked
 
     assert (report.root_cause, report.stop_reason) == ("api stopped", "gate_passed")
     assert [(g.label, g.evidence_ids, g.citation_ids) for g in report.gate] == [("passed", ["E1"], ["C1"])]
+
+
+@dataclass
+class OtherPlatform:
+    """Stands for any platform that runs services; no Docker names."""
+
+    services: dict
+    ended_at: str
+    specialist: str = "infra"
+
+    def status(self, service):
+        return ServiceState(state="stopped", exit_code=0, oom_killed=False, health=None, restart_count=0, ended_at=self.ended_at, raw={})
+
+
+@dataclass
+class OtherMetrics:
+    """Stands for any metrics platform; no PromQL."""
+
+    services: dict
+    specialist: str = "infra"
+
+    def history(self, service, start, end):
+        minutes = int((end - start) / timedelta(minutes=1))
+        return History([(start + timedelta(minutes=m), True) for m in range(minutes - 2)], []), {}
+
+
+def test_other_platforms_can_replace_docker_and_prometheus(sources):
+    ended = (fx.ALERT_START - timedelta(minutes=1)).isoformat()
+    others = {"other_platform": OtherPlatform({"api": "x"}, ended), "other_metrics": OtherMetrics({"api": "y"}),
+              "knowledge_base": sources["knowledge_base"]}
+
+    report = run(others, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert (report.verdict, report.root_cause) == ("supported", "api stopped")
+
+
+def test_a_long_history_does_not_reach_the_model(sources):
+    def shown_to_the_model(hours):
+        [e] = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]), onset={"lookback_min": hours * 60}).evidence
+        assert e.began_at is not None
+        return json.dumps(compact_evidence([e]))
+
+    assert len(shown_to_the_model(24)) == len(shown_to_the_model(1)) < 500
