@@ -44,6 +44,7 @@ class Evidence(BaseModel):
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None = None  # the same for baseline
     symptom: bool = False  # data shows something wrong by itself, whatever the baseline
+    changed: bool | None = None  # the symptom was not there at the baseline; None: nothing to compare with
 
 
 class Citation(BaseModel):

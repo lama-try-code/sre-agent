@@ -222,11 +222,16 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             elif specialist == "knowledge" and not finding.citation_ids:
                 finding = downgraded(finding, "No Citation read for this Hypothesis was cited.")
         if finding.verdict == "supported":
-            if not any(entries[i].symptom and is_about(entries[i], asked.service) for i in finding.evidence_ids):
+            shown = [e for i in finding.evidence_ids if (e := entries[i]).symptom and is_about(e, asked.service)]
+            if not shown:
                 finding = downgraded(finding, "No cited Evidence shows a symptom of this service.")
             # even when the same Evidence shows another symptom, e.g. a restart
             elif asked.state_or_change.lower() in NORMAL_STATES:
                 finding = downgraded(finding, "A normal state explains no Alert.")
+            # ADR-0003: Evidence is compared against a baseline from before the Alert
+            elif not any(e.changed for e in shown):
+                finding = downgraded(finding, "The symptom was the same before the Alert." if any(e.changed is False for e in shown)
+                                     else "No baseline from before the Alert to compare with.")
         if NO_PRECEDENT in results and not any(r.startswith(("[", "{")) for r in results) and not finding.rationale.startswith("No Precedent"):
             finding = finding.model_copy(update={"rationale": f"No Precedent. {finding.rationale}"})
         return finding
@@ -244,7 +249,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         if isinstance(result, Reading):
             ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
                           data=result.data, baseline=result.baseline,
-                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptom=result.symptom)
+                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptom=result.symptom,
+                          changed=result.changed)
             board.append(ev)
             raw[ev.id] = result.raw
             return json.dumps(compact_evidence([ev])[0])

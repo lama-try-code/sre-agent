@@ -41,6 +41,12 @@ def prometheus(recorded: dict[str, tuple[str, str]]) -> PrometheusSource:
     return PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
 
 
+def was_up(value: str | None = "1") -> PrometheusSource:
+    """`up` had this value before the Alert, whenever that was; None is a job with no history."""
+    result = [] if value is None else [{"metric": {"instance": "api:8000"}, "value": [0, value]}]
+    return PrometheusSource("http://prom", {"api": "api"}, fetch=lambda query, at: {"status": "success", "data": {"resultType": "vector", "result": result}})
+
+
 def run(tools, name: str, **args):
     return next(t for t in tools if t.name == name).func(**args)
 

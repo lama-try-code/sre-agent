@@ -33,6 +33,7 @@ class Reading:
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None  # the same for baseline
     symptom: bool = False  # data shows something wrong by itself, whatever the baseline
+    changed: bool | None = None  # the symptom was not there at the baseline; None: nothing to compare with
 
 
 def _docker_inspect(container: str) -> Any:
@@ -141,7 +142,10 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
             restarted = (data["restart_count"] > 0
                          and datetime.fromisoformat(s["FinishedAt"]) >= alert_start - RESTART_WINDOW_TD)
             symptom = data["state"] != "running" or data["health"] == "unhealthy" or data["oom_killed"] or restarted
-            return Reading(data, baseline, raw, observed_at, baseline_at if baseline else None, symptom)
+            # `up` can only tell that a stop or restart is new; it says nothing about an unhealthy but running container
+            up_before = (baseline or {}).get("up")
+            changed = up_before == 1 if up_before is not None and (data["state"] != "running" or restarted) else None
+            return Reading(data, baseline, raw, observed_at, baseline_at if baseline else None, symptom, changed)
 
         tools.append(StructuredTool.from_function(
             service_status, name="service_status", args_schema=args_for(docker.services),
@@ -162,7 +166,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
                 raise ValueError(f"current and baseline come from different instances: {sorted(map(str, instances))}")
             key = f"restarts_{RESTART_WINDOW}"
             return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before}, observed_at, baseline_at,
-                           bool(now))
+                           bool(now), None if now is None or before is None else now > before)
 
         tools.append(StructuredTool.from_function(
             restart_count, name="restart_count", args_schema=args_for(prom.jobs),

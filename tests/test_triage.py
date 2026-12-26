@@ -310,16 +310,24 @@ def _api_state(**changes):
     return fx.DockerSource({"api": "api"}, inspect=lambda _: [container])
 
 
-@pytest.mark.parametrize("docker", [
-    _api_state(RestartCount=5, FinishedAt=datetime.now(UTC).isoformat()), _api_state(Status="exited", ExitCode=0)])
-def test_a_symptom_can_be_supported_without_a_baseline_to_differ_from(docker):
-    # e.g. a recovered crash loop, or an outage older than the baseline
+@pytest.mark.parametrize(("docker", "up", "verdict"), [
+    (_api_state(Status="exited", ExitCode=0), "1", "supported"),
+    (_api_state(RestartCount=5, FinishedAt=datetime.now(UTC).isoformat()), "1", "supported"),
+    (_api_state(Status="exited", ExitCode=0), "0", "inconclusive"),  # already down before the Alert
+    (_api_state(Status="exited", ExitCode=0), None, "inconclusive"),  # no history
+    # `up` says nothing about the health check, so there is nothing to compare it with
+    (_api_state(Health={"Status": "unhealthy"}), "1", "inconclusive"),
+])
+def test_only_a_change_from_the_baseline_can_be_supported(docker, up, verdict):
+    import test_infra_adapters as fx
+
     finding = {"verdict": "supported", "evidence_ids": ["E1"], "rationale": "seen"}
     model = scripted(ask("infra", "api is failing", "c1"), AIMessage(content=json.dumps(finding)), done())
 
-    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": docker})
+    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": docker, "prometheus": fx.was_up(up)})
 
-    assert [f.verdict for f in report.findings] == ["supported"]
+    assert report.evidence[0].symptom is True
+    assert [f.verdict for f in report.findings] == [verdict]
 
 
 def test_a_normal_state_is_not_supported_even_next_to_a_symptom():
@@ -342,6 +350,8 @@ def test_a_restart_long_before_the_alert_is_not_a_symptom():
 
 
 def test_a_failed_read_can_be_tried_again():
+    import test_infra_adapters as fx
+
     source = _api_state(Status="exited")
     good, reads = source.inspect, []
 
@@ -356,7 +366,7 @@ def test_a_failed_read_can_be_tried_again():
     calls = [_call("service_status", {"service": "api"}, f"t{i}") for i in range(2)]
     model = scripted(ask("infra", "api stopped", "c1"), *calls, AIMessage(content=json.dumps(finding)), done())
 
-    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": source})
+    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": source, "prometheus": fx.was_up()})
 
     assert [e.id for e in report.evidence] == ["E1", "E2"]
     assert [f.verdict for f in report.findings] == ["supported"]

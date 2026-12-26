@@ -25,7 +25,8 @@ READ = ("read_document_section", {"section": 1})
 def sources(tmp_path):
     (tmp_path / "stopped.md").write_text(RUNBOOK, encoding="utf-8")
     load_runbooks(tmp_path / "kb.db", tmp_path / "stopped.md", reviewer="Lam Do")
-    return {"docker": fx.docker("docker_inspect_api_stopped.json"), "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
+    return {"docker": fx.docker("docker_inspect_api_stopped.json"), "prometheus": fx.was_up(),
+            "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
 
 
 def call(tool):
@@ -59,6 +60,21 @@ def test_evidence_and_citation_make_the_hypothesis_supported_without_the_supervi
     md = report.to_markdown()
     assert "> The container state is `stopped` with exit code 0." in md and "`stopped.md`" in md
     assert "knowledge_base" not in report.sources_not_checked
+
+
+@pytest.mark.parametrize(("baseline", "reason"), [
+    ({}, "No baseline"),  # Prometheus not configured
+    ({"prometheus": fx.was_up(None)}, "No baseline"),  # too little history
+    ({"prometheus": fx.was_up("0")}, "same before the Alert"),
+])
+def test_evidence_that_shows_no_change_from_a_baseline_never_passes_whatever_the_models_answer(sources, baseline, reason):
+    del sources["prometheus"]
+    report = run(sources | baseline, *INFRA_SUPPORTED, ask("knowledge", "api stopped", "c2"), call(SEARCH), call(READ),
+                 finding("supported", ["E1"], ["C1"]), done())
+
+    assert (report.verdict, report.root_cause) == ("inconclusive", None)
+    assert "supported" not in {f.verdict for f in report.findings} | {g.verdict for g in report.gate}
+    assert reason in report.to_markdown()
 
 
 def test_evidence_without_a_citation_is_suspected_no_documentation(sources):
