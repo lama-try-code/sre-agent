@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from fake_model import ALL_SPECIALISTS, FixtureAdapter, ask, scripted
 from langchain_core.messages import AIMessage
@@ -96,7 +97,7 @@ def _stopped_api_sources():
 
     return {
         "docker": fx.docker("docker_inspect_api_stopped.json"),
-        "prometheus": fx.prometheus("prometheus_up_api_before.json", "prometheus_restarts_api_after_heal.json"),
+        "prometheus": fx.prometheus(fx.UP | fx.RESTARTS),
     }, fx.ALERT_START
 
 
@@ -121,6 +122,8 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     assert report.verdict == "inconclusive"  # Evidence but no Citation
     status, restarts = report.evidence
     assert (status.id, status.specialist, status.tool) == ("E1", "infra", "service_status")
+    assert status.args == {"service": "api"}
+    assert "Evidence: E1." in report.to_markdown() and '{"service": "api"}' in report.to_markdown()
     assert status.data["state"] == "stopped" and status.baseline == {"up": 1.0}
     assert (restarts.id, restarts.tool) == ("E2", "restart_count")
     assert restarts.data == {"restarts_15m": 2.0} and restarts.baseline == {"restarts_15m": 1.0}
@@ -142,3 +145,29 @@ def test_bad_tool_arguments_and_unparseable_reply_give_an_inconclusive_finding_w
 
     assert report.evidence == []
     assert report.findings[0].verdict == "inconclusive"
+
+
+def test_deadline_passing_inside_a_specialist_starts_no_further_calls_and_keeps_evidence(monkeypatch):
+    sources, start = _stopped_api_sources()
+    clock = [0.0]
+    monkeypatch.setattr("sre_agent.triage.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    inspect = sources["docker"].inspect
+
+    def slow_inspect(container):
+        clock[0] = 1000.0
+        return inspect(container)
+
+    sources["docker"].inspect = slow_inspect
+    asks = AIMessage(content="", tool_calls=[
+        {"name": "ask_infra", "args": {"hypothesis": "api stopped"}, "id": "c1"},
+        {"name": "ask_infra", "args": {"hypothesis": "api restarting"}, "id": "c2"},
+    ])
+    # The script ends here: any model call after the deadline would raise.
+    model = scripted(asks, _call("service_status", {"service": "api"}, "t1"))
+    alert = alert_from_text("api down").model_copy(update={"starts_at": start})
+
+    report = triage([alert], TriageConfig(), model=model, adapters=sources)
+
+    assert report.stop_reason == "time_limit"
+    assert [e.id for e in report.evidence] == ["E1"]
+    assert [f.verdict for f in report.findings] == ["inconclusive"]

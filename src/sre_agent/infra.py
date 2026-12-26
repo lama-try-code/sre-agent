@@ -3,6 +3,7 @@
 Each tool returns a Reading: compact data, a baseline from before the Alert, and the raw responses.
 Interpreting raw output (e.g. Docker "stopped") happens here, not in the prompt."""
 
+import http.client
 import json
 import subprocess
 import urllib.parse
@@ -18,6 +19,7 @@ from pydantic import create_model
 # Baseline is read this long before the Alert started, so the symptom's own onset is not in it.
 BASELINE_BEFORE_ALERT = timedelta(minutes=5)
 RESTART_WINDOW = "15m"
+SOURCE_TIMEOUT_S = 10
 RESTART_WINDOW_TD = timedelta(minutes=15)
 
 
@@ -30,7 +32,13 @@ class Reading:
 
 def _docker_inspect(container: str) -> Any:
     # utf-8: the Windows default codepage breaks on non-ASCII output
-    out = subprocess.run(["docker", "inspect", container], capture_output=True, encoding="utf-8", check=False)
+    try:
+        out = subprocess.run(
+            ["docker", "inspect", container],
+            capture_output=True, encoding="utf-8", check=False, timeout=SOURCE_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise ValueError(f"docker inspect {container} timed out after {SOURCE_TIMEOUT_S}s") from e
     if out.returncode != 0:
         raise ValueError(f"docker inspect {container} failed: {out.stderr.strip()}")
     return json.loads(out.stdout)
@@ -48,8 +56,11 @@ class DockerSource:
 def _prometheus_fetch(base_url: str) -> Callable[[str, datetime], Any]:
     def fetch(query: str, at: datetime) -> Any:
         url = f"{base_url}/api/v1/query?" + urllib.parse.urlencode({"query": query, "time": at.timestamp()})
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            return json.load(resp)
+        try:
+            with urllib.request.urlopen(url, timeout=SOURCE_TIMEOUT_S) as resp:
+                return json.load(resp)
+        except http.client.HTTPException as e:  # e.g. a truncated body; not an OSError
+            raise ValueError(f"Prometheus response could not be read: {e!r}") from e
 
     return fetch
 
@@ -69,6 +80,9 @@ class PrometheusSource:
         if payload.get("status") != "success":
             raise ValueError(f"Prometheus query failed: {payload.get('error', payload)}")
         result = payload["data"]["result"]
+        # shortcut: one instance per job; aggregate over instances when a multi-replica service is needed.
+        if len(result) > 1:
+            raise ValueError(f"Prometheus query is ambiguous: {len(result)} series match {query}")
         return (float(result[0]["value"][1]) if result else None), payload
 
 
@@ -112,8 +126,11 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
             raw = {"docker_inspect": container}
             baseline = None
             if prom and service in prom.jobs:
-                up, raw["prometheus_up_baseline"] = prom.value(f'up{{job="{prom.jobs[service]}"}}', baseline_at)
-                baseline = {"up": up}
+                try:
+                    up, raw["prometheus_up_baseline"] = prom.value(f'up{{job="{prom.jobs[service]}"}}', baseline_at)
+                    baseline = {"up": up}
+                except (ValueError, KeyError, OSError) as e:  # keep the Docker reading without its history
+                    baseline = {"error": f"baseline unavailable: {e}"}
             return Reading(data, baseline, raw)
 
         tools.append(StructuredTool.from_function(
@@ -134,7 +151,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
 
         tools.append(StructuredTool.from_function(
             restart_count, name="restart_count", args_schema=args_for(prom.jobs),
-            description=f"How many times the service's process restarted in the last {RESTART_WINDOW}, "
-            "with the same count for the window before the Alert.",
+            description=f"How many times the service's process start time changed within {RESTART_WINDOW} around the Alert, "
+            "with the same count for the window before it. Restarts between two scrapes can be missed.",
         ))
     return tools

@@ -30,6 +30,7 @@ class Evidence(BaseModel):
     id: str
     specialist: Literal["infra", "app", "knowledge"]
     tool: str
+    args: dict[str, Any]  # validated tool arguments: which service this is about
     timestamp: datetime
     data: dict[str, Any]
     baseline: dict[str, Any] | None = None
@@ -54,13 +55,13 @@ class TriageReport(BaseModel):
 
         root = self.root_cause or "No root cause determined."
         findings = "\n".join(
-            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale}" for f in self.findings
+            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale} Evidence: {', '.join(f.evidence_ids) or 'none'}." for f in self.findings
         ) or "- none"
         def compact(value: object) -> str:
             return "`" + json.dumps(value).replace("`", "'") + "`"  # tool output: kept inside a code span
 
         evidence = "\n".join(
-            f"- {e.id} ({e.specialist}, {e.tool}): {compact(e.data)}, baseline {compact(e.baseline)}" for e in self.evidence
+            f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)}, baseline {compact(e.baseline)}" for e in self.evidence
         ) or "- none"
         return (
             "# Triage Report\n\n"

@@ -80,8 +80,8 @@ class State(TypedDict):
 
 
 def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, adapters: dict[str, Adapter]) -> TriageReport:
-    # shortcut: the deadline is checked between steps, so one hung model call can overrun it; add a
-    # per-call timeout on the model when real Specialists land.
+    # shortcut: the deadline is checked before each model, tool and Specialist call, so one hung model
+    # call can overrun it; add a per-call timeout on the model if that happens in the eval.
     deadline = time.monotonic() + config.time_limit_s
     not_checked = sorted(ALL_SOURCES - adapters.keys())
     # Only Specialists with a source can verify a Hypothesis, so only they are offered to the model.
@@ -114,13 +114,19 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         board_json = json.dumps([e.model_dump(mode="json") for e in board])
         messages: list[AnyMessage] = [*intro, HumanMessage(f"Hypothesis: {hypothesis}\n\nEvidence Board:\n{board_json}")]
         new, raw = [], {}
+        timed_out = Finding(specialist="infra", hypothesis=hypothesis, verdict="inconclusive",
+                            rationale="The time limit was reached before the Specialist could answer.")
         reply = AIMessage(content="")
         for _ in range(MAX_SPECIALIST_TOOL_ROUNDS + 1):
+            if out_of_time():
+                return timed_out, new, raw
             reply = infra_model.invoke(messages)
             messages.append(reply)
             if not reply.tool_calls:
                 break
             for call in reply.tool_calls:
+                if out_of_time():
+                    return timed_out, new, raw
                 messages.append(ToolMessage(record_tool_call(call, len(board) + len(new) + 1, new, raw), tool_call_id=call["id"]))
         on_board = {e.id for e in [*board, *new]}
         return parse_finding("infra", hypothesis, reply, on_board), new, raw
@@ -134,7 +140,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             reading = t.func(**args)
         except (ValidationError, ValueError, KeyError, OSError) as e:
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
-        ev = Evidence(id=f"E{next_id}", specialist="infra", tool=t.name, timestamp=datetime.now(UTC),
+        ev = Evidence(id=f"E{next_id}", specialist="infra", tool=t.name, args=args, timestamp=datetime.now(UTC),
                       data=reading.data, baseline=reading.baseline)
         new.append(ev)
         raw[ev.id] = reading.raw
@@ -148,6 +154,9 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
             if specialist not in enabled:
                 replies.append(ToolMessage(f"Not run: no {specialist} Specialist is configured.", tool_call_id=call["id"]))
+                continue
+            if out_of_time():
+                replies.append(ToolMessage("Not run: time limit reached.", tool_call_id=call["id"]))
                 continue
             if calls >= config.max_specialist_calls:
                 replies.append(ToolMessage("Not run: Specialist-call limit reached.", tool_call_id=call["id"]))
@@ -184,8 +193,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     graph.add_conditional_edges("supervisor", after_supervisor, ["specialists", "time", END])
     graph.add_conditional_edges(
         "specialists",
-        lambda s: "limit" if s["specialist_calls"] >= config.max_specialist_calls else "supervisor",
-        ["limit", "supervisor"],
+        lambda s: "time" if out_of_time() else "limit" if s["specialist_calls"] >= config.max_specialist_calls else "supervisor",
+        ["time", "limit", "supervisor"],
     )
     graph.add_edge("limit", END)
     graph.add_edge("time", END)

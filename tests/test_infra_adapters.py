@@ -1,7 +1,9 @@
 """Adapter contract (spec #6, seam 2): recorded Sandbox responses in, Evidence out."""
 
+import http.client
 import json
-from datetime import UTC, datetime
+import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,9 @@ from sre_agent.infra import DockerSource, PrometheusSource, build_infra_tools
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ALERT_START = datetime(2026, 12, 17, 18, 24, 30, tzinfo=UTC)
+# Expected PromQL -> recorded (before the Alert, after it) responses
+UP = {'up{job="api"}': ("prometheus_up_api_before.json", "prometheus_up_api_after.json")}
+RESTARTS = {'changes(process_start_time_seconds{job="api"}[15m])': ("prometheus_restarts_api_before.json", "prometheus_restarts_api_after_heal.json")}
 
 
 def load(name: str):
@@ -20,9 +25,18 @@ def docker(fixture: str) -> DockerSource:
     return DockerSource({"api": "sre-sandbox-api-1"}, inspect=lambda container: load(fixture))
 
 
-def prometheus(before: str, after: str) -> PrometheusSource:
-    """Answers a query timed before the Alert with one recorded response, any later query with the other."""
-    return PrometheusSource("http://prom", {"api": "api"}, fetch=lambda query, at: load(before if at < ALERT_START else after))
+def prometheus(recorded: dict[str, tuple[str, str]]) -> PrometheusSource:
+    """Answers only the exact recorded queries; a baseline must be read five minutes before the Alert."""
+
+    def fetch(query: str, at: datetime):
+        assert query in recorded, query
+        before, after = recorded[query]
+        if at < ALERT_START:
+            assert at == ALERT_START - timedelta(minutes=5)
+            return load(before)
+        return load(after)
+
+    return PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
 
 
 def run(tools, name: str, **args):
@@ -32,7 +46,7 @@ def run(tools, name: str, **args):
 def test_stopped_container_reads_as_stopped_with_up_baseline_from_before_the_alert():
     tools = build_infra_tools(
         {"docker": docker("docker_inspect_api_stopped.json"),
-         "prometheus": prometheus("prometheus_up_api_before.json", "prometheus_up_api_after.json")},
+         "prometheus": prometheus(UP)},
         ALERT_START,
     )
 
@@ -74,7 +88,7 @@ def test_container_state_is_derived_from_status_exit_code_and_oom(state, expecte
 
 def test_restart_count_compares_the_window_ending_now_with_the_one_before_the_alert():
     tools = build_infra_tools(
-        {"prometheus": prometheus("prometheus_restarts_api_before.json", "prometheus_restarts_api_after_heal.json")},
+        {"prometheus": prometheus(RESTARTS)},
         ALERT_START,
     )
 
@@ -101,3 +115,43 @@ def test_tools_register_only_for_configured_sources_and_constrain_service_to_con
     assert schema["properties"]["service"]["enum"] == ["api", "worker"]
     with pytest.raises(ValueError, match="service"):
         only_docker[0].args_schema.model_validate({"service": "billing"})
+
+
+def test_docker_reading_survives_an_unavailable_baseline_source():
+    def refuse(query, at):
+        raise ConnectionRefusedError("connection refused")
+
+    tools = build_infra_tools(
+        {"docker": docker("docker_inspect_api_stopped.json"), "prometheus": PrometheusSource("http://p", {"api": "api"}, fetch=refuse)},
+        ALERT_START,
+    )
+
+    ev = run(tools, "service_status", service="api")
+
+    assert ev.data["state"] == "stopped"
+    assert ev.baseline == {"error": "baseline unavailable: connection refused"}
+
+
+def test_a_query_matching_several_instances_is_rejected():
+    payload = load("prometheus_up_api_before.json")
+    payload["data"]["result"] *= 2
+    source = PrometheusSource("http://p", {"api": "api"}, fetch=lambda q, at: payload)
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        source.value("up", ALERT_START)
+
+
+def test_a_stalled_docker_and_a_truncated_prometheus_reply_are_adapter_errors(monkeypatch):
+    def stall(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    def truncate(url, timeout):
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr("subprocess.run", stall)
+    monkeypatch.setattr("urllib.request.urlopen", truncate)
+
+    with pytest.raises(ValueError, match="timed out"):
+        DockerSource({"api": "c"}).inspect("c")
+    with pytest.raises(ValueError, match="could not be read"):
+        PrometheusSource("http://p", {"api": "api"}).value("up", ALERT_START)
