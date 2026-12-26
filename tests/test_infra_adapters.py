@@ -155,3 +155,16 @@ def test_a_stalled_docker_and_a_truncated_prometheus_reply_are_adapter_errors(mo
         DockerSource({"api": "c"}).inspect("c")
     with pytest.raises(ValueError, match="could not be read"):
         PrometheusSource("http://p", {"api": "api"}).value("up", ALERT_START)
+
+
+def test_restart_count_rejects_a_baseline_from_another_instance():
+    def fetch(query, at):
+        payload = load("prometheus_restarts_api_before.json")
+        if at < ALERT_START:
+            payload["data"]["result"][0]["metric"]["instance"] = "api-2:8000"
+        return payload
+
+    tools = build_infra_tools({"prometheus": PrometheusSource("http://p", {"api": "api"}, fetch=fetch)}, ALERT_START)
+
+    with pytest.raises(ValueError, match="different instances"):
+        run(tools, "restart_count", service="api")

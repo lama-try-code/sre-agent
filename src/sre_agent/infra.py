@@ -146,6 +146,9 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
             # Window anchored on the Alert, not the wall clock, so a late triage still sees restarts near it.
             now, raw_now = prom.value(query, min(datetime.now(UTC), alert_start + RESTART_WINDOW_TD))
             before, raw_before = prom.value(query, baseline_at)
+            instances = {r["metric"].get("instance") for raw in (raw_now, raw_before) for r in raw["data"]["result"]}
+            if len(instances) > 1:
+                raise ValueError(f"current and baseline come from different instances: {sorted(map(str, instances))}")
             key = f"restarts_{RESTART_WINDOW}"
             return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before})
 
