@@ -28,6 +28,8 @@ class Reading:
     data: dict[str, Any]
     baseline: dict[str, Any] | None
     raw: dict[str, Any]
+    observed_at: datetime  # the instant data describes; a metric window ends here
+    baseline_at: datetime | None  # the same for baseline
 
 
 def _docker_inspect(container: str) -> Any:
@@ -111,6 +113,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
     if docker:
 
         def service_status(service: str) -> Reading:
+            observed_at = datetime.now(UTC)
             [container] = docker.inspect(docker.services[service])
             s = container["State"]
             exit_code = s["ExitCode"]
@@ -131,7 +134,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
                     baseline = {"up": up}
                 except (ValueError, KeyError, OSError) as e:  # keep the Docker reading without its history
                     baseline = {"error": f"baseline unavailable: {e}"}
-            return Reading(data, baseline, raw)
+            return Reading(data, baseline, raw, observed_at, baseline_at if baseline else None)
 
         tools.append(StructuredTool.from_function(
             service_status, name="service_status", args_schema=args_for(docker.services),
@@ -144,13 +147,14 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
         def restart_count(service: str) -> Reading:
             query = f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])'
             # Window anchored on the Alert, not the wall clock, so a late triage still sees restarts near it.
-            now, raw_now = prom.value(query, min(datetime.now(UTC), alert_start + RESTART_WINDOW_TD))
+            observed_at = min(datetime.now(UTC), alert_start + RESTART_WINDOW_TD)
+            now, raw_now = prom.value(query, observed_at)
             before, raw_before = prom.value(query, baseline_at)
             instances = {r["metric"].get("instance") for raw in (raw_now, raw_before) for r in raw["data"]["result"]}
             if len(instances) > 1:
                 raise ValueError(f"current and baseline come from different instances: {sorted(map(str, instances))}")
             key = f"restarts_{RESTART_WINDOW}"
-            return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before})
+            return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before}, observed_at, baseline_at)
 
         tools.append(StructuredTool.from_function(
             restart_count, name="restart_count", args_schema=args_for(prom.jobs),

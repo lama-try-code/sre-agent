@@ -11,7 +11,7 @@ import pytest
 from sre_agent.infra import DockerSource, PrometheusSource, build_infra_tools
 
 FIXTURES = Path(__file__).parent / "fixtures"
-ALERT_START = datetime(2026, 12, 17, 18, 24, 30, tzinfo=UTC)
+ALERT_START = datetime(2026, 12, 26, 11, 42, 3, tzinfo=UTC)
 # Expected PromQL -> recorded (before the Alert, after it) responses
 UP = {'up{job="api"}': ("prometheus_up_api_before.json", "prometheus_up_api_after.json")}
 RESTARTS = {'changes(process_start_time_seconds{job="api"}[15m])': ("prometheus_restarts_api_before.json", "prometheus_restarts_api_after_heal.json")}
@@ -33,7 +33,9 @@ def prometheus(recorded: dict[str, tuple[str, str]]) -> PrometheusSource:
         before, after = recorded[query]
         if at < ALERT_START:
             assert at == ALERT_START - timedelta(minutes=5)
-            return load(before)
+            payload = load(before)
+            assert payload["data"]["result"][0]["value"][0] == at.timestamp()  # recorded at that very instant
+            return payload
         return load(after)
 
     return PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
@@ -55,7 +57,7 @@ def test_stopped_container_reads_as_stopped_with_up_baseline_from_before_the_ale
     assert ev.data["state"] == "stopped"
     assert ev.data["exit_code"] == 0
     assert ev.data["oom_killed"] is False
-    assert ev.data["finished_at"] == "2026-12-17T18:24:20.154203022Z"
+    assert ev.data["finished_at"] == "2026-12-26T11:41:44.737506323Z"
     assert ev.data["health"] == "unhealthy"
     assert ev.baseline == {"up": 1.0}
 
@@ -94,8 +96,8 @@ def test_restart_count_compares_the_window_ending_now_with_the_one_before_the_al
 
     ev = run(tools, "restart_count", service="api")
 
-    assert ev.data == {"restarts_15m": 2.0}
-    assert ev.baseline == {"restarts_15m": 1.0}
+    assert ev.data == {"restarts_15m": 1.0}
+    assert ev.baseline == {"restarts_15m": 0.0}
 
 
 def test_a_metric_with_no_series_is_none_not_zero():

@@ -34,6 +34,8 @@ class Evidence(BaseModel):
     timestamp: datetime
     data: dict[str, Any]
     baseline: dict[str, Any] | None = None
+    observed_at: datetime  # the instant data describes; a metric window ends here
+    baseline_at: datetime | None = None  # the same for baseline
 
 
 class TriageReport(BaseModel):
@@ -60,8 +62,12 @@ class TriageReport(BaseModel):
         def compact(value: object) -> str:
             return "`" + json.dumps(value).replace("`", "'") + "`"  # tool output: kept inside a code span
 
+        def when(at: datetime | None) -> str:
+            return at.isoformat(timespec="seconds") if at else "n/a"
+
         evidence = "\n".join(
-            f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)}, baseline {compact(e.baseline)}" for e in self.evidence
+            f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
+            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}" for e in self.evidence
         ) or "- none"
         return (
             "# Triage Report\n\n"

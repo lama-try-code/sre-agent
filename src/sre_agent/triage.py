@@ -141,7 +141,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         except (ValidationError, ValueError, KeyError, OSError) as e:
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
         ev = Evidence(id=f"E{next_id}", specialist="infra", tool=t.name, args=args, timestamp=datetime.now(UTC),
-                      data=reading.data, baseline=reading.baseline)
+                      data=reading.data, baseline=reading.baseline,
+                      observed_at=reading.observed_at, baseline_at=reading.baseline_at)
         new.append(ev)
         raw[ev.id] = reading.raw
         return ev.model_dump_json()

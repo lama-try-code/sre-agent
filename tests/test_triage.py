@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from fake_model import ALL_SPECIALISTS, FixtureAdapter, ask, scripted
@@ -105,8 +106,15 @@ def _call(name: str, args: dict, call_id: str) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
-def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board():
+def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(monkeypatch):
     sources, start = _stopped_api_sources()
+
+    class HourLater(datetime):  # the triage runs an hour after the Alert
+        @classmethod
+        def now(cls, tz=None):
+            return start + timedelta(hours=1)
+
+    monkeypatch.setattr("sre_agent.infra.datetime", HourLater)
     alert = alert_from_text("api down").model_copy(update={"starts_at": start})
     finding = {"hypothesis": "api container stopped", "verdict": "supported", "evidence_ids": ["E1", "E99"], "rationale": "exited, was up"}
     model = scripted(
@@ -123,10 +131,13 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     status, restarts = report.evidence
     assert (status.id, status.specialist, status.tool) == ("E1", "infra", "service_status")
     assert status.args == {"service": "api"}
+    assert status.baseline_at == restarts.baseline_at == start - timedelta(minutes=5)
+    assert restarts.observed_at == start + timedelta(minutes=15)  # anchored on the Alert, not on this run
+    assert restarts.observed_at.isoformat(timespec="seconds") in report.to_markdown()
     assert "Evidence: E1." in report.to_markdown() and '{"service": "api"}' in report.to_markdown()
     assert status.data["state"] == "stopped" and status.baseline == {"up": 1.0}
     assert (restarts.id, restarts.tool) == ("E2", "restart_count")
-    assert restarts.data == {"restarts_15m": 2.0} and restarts.baseline == {"restarts_15m": 1.0}
+    assert restarts.data == {"restarts_15m": 1.0} and restarts.baseline == {"restarts_15m": 0.0}
     [f] = report.findings
     assert f.evidence_ids == ["E1"]  # E99 was never on the board
     assert {"docker", "prometheus"}.isdisjoint(report.sources_not_checked)
