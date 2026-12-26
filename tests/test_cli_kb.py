@@ -44,5 +44,5 @@ def test_triage_without_a_loaded_knowledge_base_says_so_and_goes_on(config, tmp_
 
 def test_kb_load_of_a_missing_path_exits_with_the_reason(config, tmp_path):
     with pytest.raises(SystemExit, match="none.md"):
-        cli.main(["kb", "load", str(tmp_path / "none.md"), "--config", str(config)])
+        cli.main(["kb", "load", str(tmp_path / "none.md"), "--reviewer", "Lam Do", "--config", str(config)])
     assert not (tmp_path / "kb.db").exists()

@@ -7,6 +7,8 @@ ignores: ["src/sre_agent/gate.py"]
 rule:
   any:
     - kind: keyword_argument
-      regex: ^verdict\s*=\s*["']supported["']$
+      regex: ^verdict\s*=([^=]|\n)*["']supported["']
     - kind: pair
-      regex: ^["']verdict["']\s*:\s*["']supported["']$
+      regex: ^["']verdict["']\s*:(.|\n)*["']supported["']
+    - kind: assignment
+      regex: ^[\w.]*(verdict|\[["']verdict["']\])\s*(:[^=]*)?=([^=]|\n)*["']supported["']

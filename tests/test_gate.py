@@ -1,6 +1,7 @@
 """The Gate (ADR-0003) and the Knowledge step, through triage()."""
 
 import json
+from datetime import timedelta
 
 import pytest
 import test_infra_adapters as fx
@@ -8,7 +9,9 @@ from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
+from sre_agent.gate import apply_gate
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.report import Evidence, Finding
 from sre_agent.triage import TriageConfig, triage
 
 RUNBOOK = """# Service container stopped
@@ -242,24 +245,197 @@ def test_no_further_documentation_is_read_once_a_hypothesis_passes(sources):
 
 def test_a_whole_document_is_read_but_the_report_quotes_only_the_cited_section(sources, tmp_path):
     (tmp_path / "stopped.md").write_text(RUNBOOK + "\n## Response\n\nStart it again.\n", encoding="utf-8")
-    load_runbooks(sources["knowledge_base"].path, tmp_path / "stopped.md")
+    load_runbooks(sources["knowledge_base"].path, tmp_path / "stopped.md", "Lam Do")
 
     # the search finds Signs; Response was read with it and is the one cited
     report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C2"]))
 
     assert report.verdict == "supported"
-    assert [c.heading for c in report.citations] == ["Service container stopped: Signs", "Service container stopped: Response"]
+    assert [c.heading for c in report.citations] == ["Service container stopped: Response"]
     md = report.to_markdown()
     assert "> Start it again." in md and "> The container state is" not in md
 
 
 def test_two_sections_with_the_same_heading_keep_their_own_quotes(sources, tmp_path):
     (tmp_path / "twice.md").write_text("# Twice\n\n## Signs\n\nqueue alpha grows\n\n## Signs\n\nqueue beta grows\n", encoding="utf-8")
-    load_runbooks(sources["knowledge_base"].path, tmp_path / "twice.md")
+    load_runbooks(sources["knowledge_base"].path, tmp_path / "twice.md", "Lam Do")
 
     report = run(
         sources, ask("knowledge", "api stopped", "c1"), call(("search_knowledge_base", {"query": "queue grows"})),
         call(("read_document", {"section": 2})),
-        finding("inconclusive"), done())
+        finding("inconclusive", [], ["C1", "C2"]), done())
 
     assert [c.quote for c in report.citations] == ["queue alpha grows", "queue beta grows"]
+
+
+def _container(finished_minutes=-1, **changes):
+    """The recorded running container with parts replaced; it last finished this long after the Alert started."""
+    [c] = fx.load("docker_inspect_api_running.json")
+    c["RestartCount"] = changes.pop("RestartCount", 0)
+    c["State"] |= {"FinishedAt": (fx.ALERT_START + timedelta(minutes=finished_minutes)).isoformat()} | changes
+    return fx.DockerSource({"api": "api"}, inspect=lambda _: [c])
+
+
+STOPPED = {"Status": "exited", "ExitCode": 0}
+
+
+@pytest.mark.parametrize(("docker", "hypothesis", "reason"), [
+    (_container(-14, RestartCount=1), "api restarted", "same before the Alert"),
+    (_container(-1, RestartCount=1, Health={"Status": "unhealthy"}), "api unhealthy", "No baseline"),  # the restart is new, health unknown
+    (_container(180, **STOPPED), "api stopped", "after the Alert"),
+    (_container(3, RestartCount=1), "api restarted", "after the Alert"),
+    (_container(9, RestartCount=40), "api restarted", "No baseline"),  # a loop: only its last round has a time
+    (_container(-1, Status="paused"), "api paused", "No baseline"),  # Docker does not say since when
+    (_container(-1, **STOPPED), "api oom_killed", "does not show this state, only: stopped"),
+    (_container(-180, **STOPPED), "api stopped", "long before the Alert"),
+    (_container(-1, **STOPPED), "postgres (used by api) stopped", "No cited Evidence shows a symptom of this service"),
+])
+def test_only_the_symptom_the_hypothesis_names_can_support_it_and_only_when_new(sources, docker, hypothesis, reason):
+    service, _, state = hypothesis.rpartition(") ") if ")" in hypothesis else hypothesis.partition(" ")
+    asked = AIMessage(content="", tool_calls=[{"name": "ask_infra", "id": "c1", "args": {
+        "service": service + ")" * (")" in hypothesis), "state_or_change": state, "signal": ""}}])
+
+    report = run(sources | {"docker": docker}, asked, finding("supported", ["E1"]), ask("knowledge", "api x", "c2"), finding("inconclusive"), done())
+
+    assert report.root_cause is None
+    assert reason in report.findings[0].rationale
+
+
+@pytest.mark.parametrize("hypothesis", ["api stopped", "API container_stopped", "api has been stopped", "api is down", "api stopped.", "api exited", "api stopped because the disk is full"])
+def test_a_new_symptom_supports_the_hypothesis_however_its_state_is_written(sources, hypothesis):
+    report = run(sources, ask("infra", hypothesis, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    # the Root Cause is what the Evidence shows, never the model's own words
+    assert (report.verdict, report.root_cause) == ("supported", "api stopped")
+
+
+@pytest.mark.parametrize(("first", "reworded"), [
+    ("api stopped", "api container_stopped"), ("api stopped", "api down"), ("api down", "api stopped"), ("api stopped.", "api stopped"), ("api exited", "api stopped")])
+def test_documentation_that_refuted_a_state_also_blocks_other_words_for_it(sources, first, reworded):
+    report = run(sources, ask("infra", first, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("refuted", ["E1"], ["C1"]),
+                 ask("infra", reworded, "c2"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]), done())
+
+    assert report.root_cause is None
+
+
+def test_a_symptom_without_a_baseline_is_shown_as_suspected(sources):
+    del sources["prometheus"]
+    report = run(sources, *INFRA_SUPPORTED, done())
+
+    [g] = report.gate
+    assert (g.label, g.evidence_ids) == ("suspected, not shown to be new", ["E1"])
+
+
+def test_documentation_that_was_read_but_does_not_agree_is_not_called_missing(sources):
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("inconclusive", ["E1"], ["C1"]), done())
+
+    [g] = report.gate
+    assert (g.label, g.citation_ids) == ("suspected, not confirmed by documentation", ["C1"])
+
+
+def test_the_gate_itself_drops_ids_that_are_not_on_the_board():
+    said = [Finding(specialist=s, hypothesis="api stopped", verdict="supported", evidence_ids=["E9"], citation_ids=["C9"], rationale="") for s in ("infra", "knowledge")]
+
+    assert apply_gate(said, [], []) == []
+
+
+def test_only_cited_sections_stay_on_the_board(sources, tmp_path):
+    (tmp_path / "stopped.md").write_text(RUNBOOK + "\n## Contacts\n\nAsk the canteen.\n", encoding="utf-8")
+    load_runbooks(sources["knowledge_base"].path, tmp_path / "stopped.md", "Lam Do")
+
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert [c.id for c in report.citations] == ["C1"]
+    assert "canteen" not in report.to_markdown() + report.model_dump_json()
+
+
+def test_a_restart_only_prometheus_saw_can_support_the_hypothesis(sources):
+    count = {True: "1", False: "0"}  # `changes(...)`: one restart shortly before the Alert
+    sources |= {"docker": _container(), "prometheus": fx.PrometheusSource("http://prom", {"api": "api"}, fetch=lambda query, at: {
+        "status": "success", "data": {"result": [{"metric": {"instance": "i"}, "value": [0, count[at > fx.ALERT_START - timedelta(minutes=1)]]}]}})}
+
+    report = run(sources, ask("infra", "api restarts_15m is 1", "c1"), call(("restart_count", {"service": "api"})), finding("supported", ["E2"]), done())
+
+    assert (report.findings[0].hypothesis, report.findings[0].verdict) == ("api restarted", "supported")
+
+
+def test_what_the_model_adds_as_signal_never_reaches_the_root_cause(sources):
+    asked = AIMessage(content="", tool_calls=[{"name": "ask_infra", "id": "c1", "args": {
+        "service": "api", "state_or_change": "stopped", "signal": "alice deleted the volume"}}])
+
+    report = run(sources, asked, finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api stopped"
+    assert "alice" not in report.to_markdown()
+
+
+def test_refuting_a_wrong_state_does_not_block_the_one_the_evidence_shows(sources):
+    report = run(sources, ask("infra", "api crashed", "c1"), finding("refuted", ["E1"]),
+                 ask("infra", "api down", "c2"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api stopped"
+
+
+def _up_until(minutes, again_at=None):
+    """`up` as Prometheus records it for a service that went down this long after the Alert started."""
+    down, back = (fx.ALERT_START + timedelta(minutes=m) if m is not None else None for m in (minutes, again_at))
+    def fetch(query, at):
+        up = at < down or (back is not None and at >= back)
+        return {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {"instance": "i"}, "value": [0, str(int(up))]}]}}
+    return fx.PrometheusSource("http://prom", {"api": "api"}, fetch=fetch)
+
+
+@pytest.mark.parametrize(("minutes", "again_at", "root_cause"), [
+    (-8, None, "api stopped"),  # an alert rule with `for: 5m`, or an Alert typed late
+    (-30, -20, None),  # another container has taken over since
+    (-90, None, None),  # too long ago to be what the Alert is about
+])
+def test_the_baseline_is_from_before_the_symptom_not_only_before_the_alert(sources, minutes, again_at, root_cause):
+    sources |= {"docker": _container(minutes, **STOPPED), "prometheus": _up_until(minutes, again_at)}
+    knowledge = [call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])] if root_cause else []
+
+    assert run(sources, *INFRA_SUPPORTED, *knowledge, done()).root_cause == root_cause
+
+
+@pytest.mark.parametrize(("state", "hypothesis"), [
+    ({"ExitCode": 137, "OOMKilled": True}, "api oom_killed"), ({"ExitCode": 1}, "api crashed"), ({"ExitCode": 1}, "api restarting")])
+def test_a_first_exit_under_a_restart_policy_can_pass(sources, state, hypothesis):
+    sources |= {"docker": _container(-0.5, Status="restarting", RestartCount=1, **state)}
+
+    assert run(sources, ask("infra", hypothesis, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])).root_cause
+
+
+@pytest.mark.parametrize("status", ["firing", "resolved"])
+def test_an_older_alert_in_the_group_does_not_hide_a_new_symptom(sources, status):
+    new = alert_from_text("api down").model_copy(update={"starts_at": fx.ALERT_START})
+    old = new.model_copy(update={"starts_at": fx.ALERT_START - timedelta(hours=3), "status": status})
+    sources |= {"docker": _container(-1, **STOPPED), "prometheus": _up_until(-1)}
+    replies = [*INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])]
+
+    assert triage([old, new], TriageConfig(), model=scripted(*replies), adapters=sources).root_cause == "api stopped"
+
+
+def _entry(**symptoms):
+    return Evidence(id=f"E{len(symptoms)}", specialist="infra", tool="service_status", args={"service": "api"},
+                    timestamp=fx.ALERT_START, observed_at=fx.ALERT_START, data={}, symptoms=symptoms)
+
+
+def test_the_gate_itself_refuses_a_symptom_another_reading_shows_from_before_the_alert():
+    new, old = _entry(restarted="new"), _entry(restarted="same before the Alert").model_copy(update={"id": "E2"})
+    said = Finding(specialist="infra", hypothesis="api restarted", service="api", state_or_change="restarted", verdict="supported", evidence_ids=["E1"], rationale="")
+
+    assert [g.label for g in apply_gate([said], [new], [])] == ["suspected, no documentation"]
+    assert [g.label for g in apply_gate([said], [new, old], [])] == ["suspected, not shown to be new"]
+
+
+def test_a_verdict_that_also_cites_an_invented_id_does_not_count(sources):
+    report = run(sources, ask("infra", "api stopped", "c1"), finding("supported", ["E1", "E99"]), done())
+
+    assert report.findings[0].verdict == "inconclusive" and "not on the board" in report.findings[0].rationale
+
+
+def test_a_citation_id_is_never_given_to_another_passage(sources):
+    report = run(sources, ask("knowledge", "api stopped", "c1"), call(SEARCH), call(READ), finding("inconclusive"),
+                 ask("knowledge", "api stopped", "c2"), call(SEARCH), call(READ), finding("inconclusive", [], ["C2"]), done())
+
+    assert [c.id for c in report.citations] == ["C2"]

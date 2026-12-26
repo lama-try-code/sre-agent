@@ -9,20 +9,27 @@ import subprocess
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from langchain_core.tools import StructuredTool
 from pydantic import create_model
 
+from sre_agent.report import Onset
+
 # Baseline is read this long before the Alert started, so the symptom's own onset is not in it.
 BASELINE_BEFORE_ALERT = timedelta(minutes=5)
 RESTART_WINDOW = "15m"
 SOURCE_TIMEOUT_S = 10
 RESTART_WINDOW_TD = timedelta(minutes=15)
-# How a Hypothesis words a state that is nothing wrong; true or not, it explains no Alert.
-NORMAL_STATES = {"running", "is running", "healthy", "is healthy"}
+# A symptom that began longer than this before the Alert is not what the Alert is about. Alert rules wait (`for:`)
+# and people report late, so it is not zero.
+ONSET_LOOKBACK = timedelta(hours=1)
+# Every state a tool below can report as wrong. A Hypothesis about anything else cannot be supported by these tools.
+SYMPTOMS = ("stopped", "crashed", "oom_killed", "restarted", "unhealthy", "paused", "created", "dead", "removing")
+# What happens later than this after the Alert started did not cause it; a cause can show up one scrape late.
+ONSET_SLACK = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -32,8 +39,7 @@ class Reading:
     raw: dict[str, Any]
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None  # the same for baseline
-    symptom: bool = False  # data shows something wrong by itself, whatever the baseline
-    changed: bool | None = None  # the symptom was not there at the baseline; None: nothing to compare with
+    symptoms: dict[str, Onset] = field(default_factory=dict)  # each thing data shows to be wrong, and when it began
 
 
 def _docker_inspect(container: str) -> Any:
@@ -83,8 +89,8 @@ class PrometheusSource:
     def value(self, query: str, at: datetime) -> tuple[float | None, Any]:
         """Instant query; None when no series matches (a missing target is not a zero)."""
         payload = (self.fetch or _prometheus_fetch(self.base_url))(query, at)
-        if payload.get("status") != "success":
-            raise ValueError(f"Prometheus query failed: {payload.get('error', payload)}")
+        if not isinstance(payload, dict) or payload.get("status") != "success":
+            raise ValueError(f"Prometheus query failed: {payload}")
         result = payload["data"]["result"]
         # shortcut: one instance per job; aggregate over instances when a multi-replica service is needed.
         if len(result) > 1:
@@ -103,12 +109,14 @@ def container_state(state: dict[str, Any]) -> str:
     return "crashed" if state["ExitCode"] != 0 else "stopped"
 
 
-def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[StructuredTool]:
-    """Register a tool only when its source is configured; service is an enum of configured services."""
+def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_alert_start: datetime | None = None) -> list[StructuredTool]:
+    """Register a tool only when its source is configured; service is an enum of configured services.
+    With several Alerts, a cause may lie between the first and the last one's start."""
     # isinstance, not just the key: test stand-ins that only name a Specialist back no tool
     docker = d if isinstance(d := adapters.get("docker"), DockerSource) else None
     prom = p if isinstance(p := adapters.get("prometheus"), PrometheusSource) else None
     baseline_at = alert_start - BASELINE_BEFORE_ALERT
+    latest_onset = (last_alert_start or alert_start) + ONSET_SLACK
     tools = []
 
     def args_for(services: dict[str, str]):
@@ -131,21 +139,56 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
                 "finished_at": s["FinishedAt"],
             }
             raw = {"docker_inspect": container}
-            baseline = None
+            running = data["state"] == "running"
+            # the last exit; Docker writes year 1 when there was none. Other states (paused, created) have no time.
+            exited_at = t if (t := datetime.fromisoformat(s["FinishedAt"])).year > 1 else None
+            down_since = exited_at if s["Status"] in ("exited", "restarting") else None
+            too_old = down_since is not None and down_since < alert_start - ONSET_LOOKBACK
+            # the baseline must be from before the symptom, and the Alert may have fired or been typed long after it
+            compared_at = min(baseline_at, down_since - BASELINE_BEFORE_ALERT) if down_since and down_since <= baseline_at and not too_old else baseline_at
+            baseline, up_at_alert = None, None
             if prom and service in prom.jobs:
+                up_query = f'up{{job="{prom.jobs[service]}"}}'
                 try:
-                    up, raw["prometheus_up_baseline"] = prom.value(f'up{{job="{prom.jobs[service]}"}}', baseline_at)
+                    up, raw["prometheus_up_baseline"] = prom.value(up_query, compared_at)
+                    if down_since and down_since < alert_start - ONSET_SLACK:
+                        up_at_alert, raw["prometheus_up_at_alert"] = prom.value(up_query, min(observed_at, latest_onset))
                     baseline = {"up": up}
                 except (ValueError, KeyError, OSError) as e:  # keep the Docker reading without its history
                     baseline = {"error": f"baseline unavailable: {e}"}
-            # Docker's restart count covers the container's whole life; only a restart near the Alert is a symptom
-            restarted = (data["restart_count"] > 0
-                         and datetime.fromisoformat(s["FinishedAt"]) >= alert_start - RESTART_WINDOW_TD)
-            symptom = data["state"] != "running" or data["health"] == "unhealthy" or data["oom_killed"] or restarted
-            # `up` can only tell that a stop or restart is new; it says nothing about an unhealthy but running container
             up_before = (baseline or {}).get("up")
-            changed = up_before == 1 if up_before is not None and (data["state"] != "running" or restarted) else None
-            return Reading(data, baseline, raw, observed_at, baseline_at if baseline else None, symptom, changed)
+
+            def exit_onset() -> Onset:
+                """When the container's last exit happened, as far as `up` before the Alert and the finish time tell."""
+                if too_old:
+                    return "long before the Alert"
+                if up_before is None or up_at_alert == 1:  # up at the Alert: another container serves this job now
+                    return "unknown"
+                if up_before != 1 or (running and exited_at and exited_at <= baseline_at):  # it was up again by then
+                    return "same before the Alert"
+                if exited_at is None or exited_at <= latest_onset:
+                    return "new"
+                # in a restart loop only the last exit has a time, and the first may have caused the Alert
+                return "unknown" if data["restart_count"] > running else "after the Alert"
+
+            symptoms: dict[str, Onset] = {}
+            if s["Status"] == "exited":
+                symptoms[data["state"]] = exit_onset()
+            elif data["state"] == "restarting":  # exit code and OOM flag still describe the exit it restarts from
+                if data["oom_killed"] or exit_code != 0:
+                    symptoms["oom_killed" if data["oom_killed"] else "crashed"] = exit_onset()
+                symptoms["restarted"] = exit_onset()
+            elif not running:  # paused, created, dead: Docker does not say since when
+                symptoms[data["state"]] = "unknown"
+            # Docker's restart count covers the container's whole life; only a restart near the Alert is a symptom
+            elif data["restart_count"] > 0 and exited_at and exited_at >= alert_start - RESTART_WINDOW_TD:
+                symptoms["restarted"] = exit_onset()
+            # neither `up` nor the finish time says since when these hold
+            if data["health"] == "unhealthy":
+                symptoms["unhealthy"] = "unknown"
+            if data["oom_killed"]:
+                symptoms.setdefault("oom_killed", "unknown")
+            return Reading(data, baseline, raw, observed_at, compared_at if baseline else None, symptoms)
 
         tools.append(StructuredTool.from_function(
             service_status, name="service_status", args_schema=args_for(docker.services),
@@ -157,20 +200,23 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime) -> list[S
 
         def restart_count(service: str) -> Reading:
             query = f'changes(process_start_time_seconds{{job="{prom.jobs[service]}"}}[{RESTART_WINDOW}])'
-            # Window anchored on the Alert, not the wall clock, so a late triage still sees restarts near it.
-            observed_at = min(datetime.now(UTC), alert_start + RESTART_WINDOW_TD)
+            # The window ends at the Alert, not now: a late triage still sees what led to it, and not what came after.
+            observed_at = min(datetime.now(UTC), latest_onset)
             now, raw_now = prom.value(query, observed_at)
             before, raw_before = prom.value(query, baseline_at)
             instances = {r["metric"].get("instance") for raw in (raw_now, raw_before) for r in raw["data"]["result"]}
             if len(instances) > 1:
                 raise ValueError(f"current and baseline come from different instances: {sorted(map(str, instances))}")
             key = f"restarts_{RESTART_WINDOW}"
+            # shortcut: one restart shortly before the baseline hides one new restart (1 and 1); read the restart times
+            # themselves when a planned restart next to an incident turns out to be common
+            onset: Onset = "unknown" if before is None else "new" if (now or 0) > before else "same before the Alert"
             return Reading({key: now}, {key: before}, {"now": raw_now, "baseline": raw_before}, observed_at, baseline_at,
-                           bool(now), None if now is None or before is None else now > before)
+                           {"restarted": onset} if now else {})
 
         tools.append(StructuredTool.from_function(
             restart_count, name="restart_count", args_schema=args_for(prom.jobs),
-            description=f"How many times the service's process start time changed within {RESTART_WINDOW} around the Alert, "
-            "with the same count for the window before it. Restarts between two scrapes can be missed.",
+            description=f"How many times the service's process start time changed within the {RESTART_WINDOW} up to the Alert, "
+            "with the same count for a window that ended before it. Restarts between two scrapes can be missed.",
         ))
     return tools

@@ -1,18 +1,28 @@
 """The Gate (ADR-0003): code, not a model, decides whether a Hypothesis is supported."""
 
-from sre_agent.report import Citation, Evidence, Finding, GateResult
+from sre_agent.report import Citation, Evidence, Finding, GateResult, Onset
+
+
+def onset_on(board: list[Evidence], finding: Finding) -> Onset | None:
+    """When the claimed state began, by every reading on the board; None when none shows it. One reading that shows it
+    from before the Alert outweighs one that calls it new: in a restart loop each exit looks new by itself."""
+    onsets = [onset for e in board if (onset := e.onset_of(finding))]
+    return next((o for o in ("same before the Alert", "new") if o in onsets), onsets[0] if onsets else None)
 
 
 def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[Citation]) -> list[GateResult]:
     """One result per Hypothesis that has something behind it. Ids that are not on the board count for nothing."""
-    evidence_on_board, citations_on_board = {e.id for e in board}, {c.id for c in citations}
+    citations_on_board = {c.id for c in citations}
     results = []
     for claim in dict.fromkeys(f.about for f in findings):
         about = [f for f in findings if f.about == claim]
         hypothesis = about[0].hypothesis
         refuted = any(f.verdict == "refuted" for f in about)
-        evidence = _ids([f.evidence_ids for f in about if f.specialist != "knowledge" and f.verdict == "supported"], evidence_on_board)
+        shown = {e.id for e in board if e.onset_of(about[0])}  # the claimed state, not just anything about the service
+        new = onset_on(board, about[0]) == "new"
+        evidence = _ids([f.evidence_ids for f in about if f.specialist != "knowledge" and f.verdict == "supported"], shown) if new else []
         documented = _ids([f.citation_ids for f in about if f.specialist == "knowledge" and f.verdict == "supported"], citations_on_board)
+        not_new = [] if new else _ids([f.evidence_ids for f in about], shown)
         leads = _ids([f.citation_ids for f in about if f.specialist == "knowledge"], citations_on_board)
         if evidence and refuted:
             # asking until a Specialist agrees must not work: seen with qwen2.5:7b, which gave both Verdicts on one Runbook
@@ -22,8 +32,11 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
             results.append(GateResult(hypothesis=hypothesis, verdict="supported", label="passed",
                                       evidence_ids=evidence, citation_ids=documented))
         elif evidence:
-            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="suspected, no documentation",
-                                      evidence_ids=evidence, citation_ids=[]))
+            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="suspected, not confirmed by documentation" if leads else "suspected, no documentation",
+                                      evidence_ids=evidence, citation_ids=leads))
+        elif not_new and not refuted:
+            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="suspected, not shown to be new",
+                                      evidence_ids=not_new, citation_ids=leads))
         elif leads and not refuted:
             results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="lead, no evidence",
                                       evidence_ids=[], citation_ids=leads))

@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> None:
     kb = sub.add_parser("kb", help="manage the Knowledge Base").add_subparsers(dest="kb_command", required=True)
     load = kb.add_parser("load", help="load a Markdown Runbook, or every one in a folder")
     load.add_argument("path", type=Path)
-    load.add_argument("--reviewer", help="who vetted these Runbooks; shown with each Citation")
+    load.add_argument("--reviewer", required=True, help="who vetted these Runbooks; shown with each Citation")
     load.add_argument("--config", type=Path, default=Path("sre-agent.toml"))
     args = parser.parse_args(argv)
 

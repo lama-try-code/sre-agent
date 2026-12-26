@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 
 
 def _literal(text: str) -> str:
@@ -12,13 +12,21 @@ def _literal(text: str) -> str:
 
 
 Verdict = Literal["supported", "refuted", "inconclusive"]
+# When a symptom began: "new" is after a baseline without it and before the Alert, so only that can explain the Alert.
+Onset = Literal["new", "same before the Alert", "long before the Alert", "after the Alert", "unknown"]
+
+
+def split_words(identifier: str) -> str:
+    """oom_killed, OOMKilled -> "oom killed": tools, models and Runbooks join an identifier's words differently."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_+", " ", identifier).strip().lower()
 
 
 class Finding(BaseModel):
     specialist: str
     hypothesis: str
-    service: str = ""  # the Hypothesis's own parts, as the Supervisor sent them
+    service: str = ""  # the Hypothesis's own parts; a state a tool can show is written as in Evidence.symptoms
     state_or_change: str = ""
+    signal: str = ""  # what the Supervisor wants read; the model's own words, so never part of a conclusion
     verdict: Verdict
     evidence_ids: list[str] = []
     citation_ids: list[str] = []
@@ -26,8 +34,8 @@ class Finding(BaseModel):
 
     @property
     def about(self) -> str:
-        """What the Hypothesis claims, whatever its case, spacing or the signal used to test it."""
-        return " ".join((f"{self.service} {self.state_or_change}".strip() or self.hypothesis).casefold().split())
+        """What the Hypothesis claims, whatever the signal used to test it."""
+        return f"{self.service} {self.state_or_change}".strip().casefold() or self.hypothesis.casefold()
 
 
 class Evidence(BaseModel):
@@ -43,8 +51,16 @@ class Evidence(BaseModel):
     baseline: dict[str, Any] | None = None
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None = None  # the same for baseline
-    symptom: bool = False  # data shows something wrong by itself, whatever the baseline
-    changed: bool | None = None  # the symptom was not there at the baseline; None: nothing to compare with
+    symptoms: dict[str, Onset] = {}  # each thing data shows to be wrong, and when it began
+
+    @computed_field
+    @property
+    def symptom(self) -> bool:
+        return bool(self.symptoms)
+
+    def onset_of(self, finding: Finding) -> Onset | None:
+        """When the state the Hypothesis claims began; None when this Evidence does not show that state."""
+        return self.symptoms.get(finding.state_or_change) if self.args.get("service") == finding.service else None
 
 
 class Citation(BaseModel):
@@ -66,7 +82,8 @@ class GateResult(BaseModel):
 
     hypothesis: str
     verdict: Verdict
-    label: Literal["passed", "suspected, no documentation", "lead, no evidence", "contradicted, findings disagree"]
+    label: Literal["passed", "suspected, no documentation", "suspected, not confirmed by documentation",
+                   "suspected, not shown to be new", "lead, no evidence", "contradicted, findings disagree"]
     evidence_ids: list[str]
     citation_ids: list[str]
 
@@ -104,15 +121,15 @@ class TriageReport(BaseModel):
 
         evidence = "\n".join(
             f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
-            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}{', symptom' if e.symptom else ''}" for e in self.evidence
+            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}"
+            + (f", symptoms: {', '.join(f'{_literal(s)} ({onset})' for s, onset in e.symptoms.items())}" if e.symptoms else "") for e in self.evidence
         ) or "- none"
         gate = bullets([
             f"{_literal(g.hypothesis)}: {g.verdict} ({g.label}). Evidence: {', '.join(g.evidence_ids) or 'none'}. "
             f"Citations: {', '.join(g.citation_ids) or 'none'}." for g in self.gate])
-        cited = {i for f in self.findings for i in f.citation_ids}  # a document is read whole; the JSON report keeps the rest
         citations = bullets([
             f"{c.id} ({c.kind}, `{c.source.replace('`', "'")}`, {_literal(c.heading)}, reviewed by {_literal(c.reviewer or 'not recorded')}):\n\n"
-            + "\n".join(f"  > {line}" for line in c.quote.splitlines()) + "\n" for c in self.citations if c.id in cited])
+            + "\n".join(f"  > {line}" for line in c.quote.splitlines()) + "\n" for c in self.citations])
         return (
             "# Triage Report\n\n"
             f"**Alerts:** {', '.join(map(_literal, self.alert_titles))}\n\n"
@@ -124,7 +141,7 @@ class TriageReport(BaseModel):
             f"## Evidence\n\n{evidence}\n\n"
             f"## Citations\n\n{citations}\n\n"
             f"## Model problems\n\n{bullets([_literal(p) for p in self.model_problems])}\n\n"
-            f"## Checks made\n\n{bullets(self.checks_made)}\n\n"
+            f"## Checks made\n\n{bullets([_literal(c) for c in self.checks_made])}\n\n"
             f"## Sources not checked\n\n{bullets(self.sources_not_checked)}\n\n"
             f"## Suggested next checks\n\n{bullets([_literal(c) for c in self.suggested_next_checks])}\n"
         )

@@ -29,12 +29,17 @@ dev = [
 
 # Lint rules for ADRs: each message names the ADR and what to use instead. docs/agents/adr-checks.md lists them.
 [tool.ruff.lint]
-extend-select = ["TID251"]
+extend-select = ["TID251", "S602", "S604", "S605", "S606"]  # S6xx: no shell, not even in the adapter
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "subprocess".msg = "ADR-0004: only a source adapter may start a program. Add a typed, read-only tool in infra.py."
 "os.system".msg = "ADR-0004: no shell. Add a typed, read-only tool in infra.py."
+"os.startfile".msg = "ADR-0004: only a source adapter may start a program. Add a typed, read-only tool in infra.py."
+"asyncio.create_subprocess_exec".msg = "ADR-0004: only a source adapter may start a program. Add a typed, read-only tool in infra.py."
+"asyncio.create_subprocess_shell".msg = "ADR-0004: no shell. Add a typed, read-only tool in infra.py."
 "os.popen".msg = "ADR-0004: no shell. Add a typed, read-only tool in infra.py."
+"langchain_chroma".msg = "ADR-0005: the Knowledge Base is SQLite FTS5. Use KnowledgeSource in knowledge.py."
+"langchain_community.vectorstores".msg = "ADR-0005: the Knowledge Base is SQLite FTS5. Use KnowledgeSource in knowledge.py."
 "chromadb".msg = "ADR-0005: the Knowledge Base is SQLite FTS5. Use KnowledgeSource in knowledge.py."
 
 [tool.ruff.lint.per-file-ignores]

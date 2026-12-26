@@ -176,3 +176,20 @@ def test_restart_count_rejects_a_baseline_from_another_instance():
 
     with pytest.raises(ValueError, match="different instances"):
         run(tools, "restart_count", service="api")
+
+
+def test_a_restart_just_before_the_alert_is_seen_by_a_late_triage():
+    restart = ALERT_START - timedelta(minutes=1)
+
+    def fetch(query, at):
+        value = str(int(at - timedelta(minutes=15) < restart <= at))
+        return {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {"instance": "i"}, "value": [0, value]}]}}
+
+    tools = build_infra_tools({"prometheus": PrometheusSource("http://p", {"api": "api"}, fetch=fetch)}, ALERT_START)  # long ago
+
+    assert run(tools, "restart_count", service="api").symptoms == {"restarted": "new"}
+
+
+def test_a_prometheus_reply_that_is_not_an_object_is_an_adapter_error():
+    with pytest.raises(ValueError, match="Prometheus"):
+        PrometheusSource("http://p", {"api": "api"}, fetch=lambda q, at: None).value("up", ALERT_START)

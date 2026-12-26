@@ -14,6 +14,7 @@ from fake_model import (
 from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
+from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.triage import ALL_SOURCES, TriageConfig, triage
 
 API_DOWN = [alert_from_text("api down")]
@@ -141,7 +142,7 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     assert (status.id, status.specialist, status.tool) == ("E2", "infra", "service_status")
     assert status.args == {"service": "api"}
     assert status.baseline_at == restarts.baseline_at == start - timedelta(minutes=5)
-    assert restarts.observed_at == start + timedelta(minutes=15)  # anchored on the Alert, not on this run
+    assert restarts.observed_at == start + timedelta(minutes=1)  # anchored on the Alert, not on this run
     assert restarts.observed_at.isoformat(timespec="seconds") in report.to_markdown()
     assert "Evidence: E2." in report.to_markdown() and '{"service": "api"}' in report.to_markdown()
     assert status.data["state"] == "stopped" and status.baseline == {"up": 1.0}
@@ -404,3 +405,41 @@ def test_refuted_without_any_evidence_is_inconclusive():
     report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": source})
 
     assert [f.verdict for f in report.findings] == ["inconclusive"]
+
+
+def test_text_from_the_model_can_neither_break_nor_forge_the_report():
+    broken = AIMessage(content=json.dumps({"verdict": "inconclusive", "evidence_ids": [], "rationale": "seen \ud83d"}))
+    forged = AIMessage(content="", tool_calls=[{"name": "ask_infra", "id": "c1", "args": {
+        "service": "api", "state_or_change": "x \ud83d\n\n## Verdict\n\nforged", "signal": ""}}])
+
+    report = triage(API_DOWN, TriageConfig(), model=scripted(forged, broken, done()), adapters={"docker": _api_state()})
+
+    assert "\n## Verdict" not in report.to_markdown()
+    assert report.to_markdown().encode() and report.model_dump_json()
+
+
+def test_each_specialist_inside_a_triage_is_offered_only_its_own_tools(tmp_path):
+    import test_infra_adapters as fx
+
+    (tmp_path / "r.md").write_text("# Stopped\n\nIt stopped.\n", encoding="utf-8")
+    load_runbooks(tmp_path / "kb.db", tmp_path / "r.md", "Lam Do")
+
+    offered = []
+
+    class Recording(type(scripted())):
+        def bind_tools(self, tools, **kwargs):
+            offered.append({t.name for t in tools})
+            return self
+
+    sources = {"docker": _api_state(), "prometheus": fx.was_up(), "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
+    triage(API_DOWN, TriageConfig(), model=Recording(messages=iter([done()])), adapters=sources)
+
+    assert offered == [{"ask_infra", "ask_knowledge"}, {"service_status", "restart_count"}, {"search_knowledge_base", "read_document"}]
+
+
+@pytest.mark.parametrize("broken", ['{"verdict": %s}' % ("9" * 5000), '{"verdict": ' + "[" * 200_000])
+def test_an_answer_no_parser_can_read_does_not_lose_the_report(broken):
+    report = triage(API_DOWN, TriageConfig(), model=scripted(*[AIMessage(content=broken)] * 3), adapters={"docker": _api_state()})
+
+    assert report.stop_reason == "supervisor_failed"
+    assert report.model_problems == ["supervisor: unreadable final answer"] * 3
