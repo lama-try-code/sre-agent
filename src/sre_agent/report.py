@@ -36,6 +36,7 @@ class Evidence(BaseModel):
     baseline: dict[str, Any] | None = None
     observed_at: datetime  # the instant data describes; a metric window ends here
     baseline_at: datetime | None = None  # the same for baseline
+    symptom: bool = False  # data shows something wrong by itself, whatever the baseline
 
 
 class TriageReport(BaseModel):
@@ -44,9 +45,10 @@ class TriageReport(BaseModel):
     alert_titles: list[str]
     verdict: Verdict
     root_cause: str | None = None
-    stop_reason: Literal["supervisor_done", "specialist_call_limit", "time_limit", "no_verifiable_source"]
+    stop_reason: Literal["supervisor_done", "supervisor_failed", "specialist_call_limit", "time_limit", "no_verifiable_source"]
     findings: list[Finding] = []
     evidence: list[Evidence] = []
+    model_problems: list[str] = []  # agent turns that went wrong, and why
     checks_made: list[str] = []
     sources_not_checked: list[str] = []
     suggested_next_checks: list[str] = []
@@ -67,7 +69,7 @@ class TriageReport(BaseModel):
 
         evidence = "\n".join(
             f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
-            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}" for e in self.evidence
+            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}{', symptom' if e.symptom else ''}" for e in self.evidence
         ) or "- none"
         return (
             "# Triage Report\n\n"
@@ -77,7 +79,8 @@ class TriageReport(BaseModel):
             f"**Stopped because:** {self.stop_reason}\n\n"
             f"## Findings\n\n{findings}\n\n"
             f"## Evidence\n\n{evidence}\n\n"
+            f"## Model problems\n\n{bullets([_literal(p) for p in self.model_problems])}\n\n"
             f"## Checks made\n\n{bullets(self.checks_made)}\n\n"
             f"## Sources not checked\n\n{bullets(self.sources_not_checked)}\n\n"
-            f"## Suggested next checks\n\n{bullets(self.suggested_next_checks)}\n"
+            f"## Suggested next checks\n\n{bullets([_literal(c) for c in self.suggested_next_checks])}\n"
         )

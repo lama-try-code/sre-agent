@@ -80,7 +80,7 @@ def test_running_container_reads_as_running():
     ],
 )
 def test_container_state_is_derived_from_status_exit_code_and_oom(state, expected):
-    source = DockerSource({"api": "c"}, inspect=lambda c: [{"RestartCount": 3, "State": {"FinishedAt": "t", **state}}])
+    source = DockerSource({"api": "c"}, inspect=lambda c: [{"RestartCount": 3, "State": {"FinishedAt": "2026-12-26T11:41:44.737506323Z", **state}}])
 
     ev = run(build_infra_tools({"docker": source}, ALERT_START), "service_status", service="api")
 

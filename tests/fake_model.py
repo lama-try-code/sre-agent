@@ -20,9 +20,20 @@ def scripted(*replies: AIMessage) -> ScriptedChatModel:
     return ScriptedChatModel(messages=iter(replies))
 
 
+def done() -> AIMessage:
+    """A Supervisor's readable final answer."""
+    return AIMessage(content='{"hypothesis": null, "evidence_ids": [], "citation_ids": [], "rationale": "", "next_checks": []}')
+
+
+def hypothesis_args(text: str) -> dict[str, str]:
+    """The parts of a Hypothesis written as "<service> <state>"."""
+    service, _, state = text.partition(" ")
+    return {"service": service, "state_or_change": state, "signal": ""}
+
+
 def ask(specialist: str, hypothesis: str, call_id: str) -> AIMessage:
     """A Supervisor reply that asks one Specialist to test a Hypothesis."""
-    return AIMessage(content="", tool_calls=[{"name": f"ask_{specialist}", "args": {"hypothesis": hypothesis}, "id": call_id}])
+    return AIMessage(content="", tool_calls=[{"name": f"ask_{specialist}", "args": hypothesis_args(hypothesis), "id": call_id}])
 
 
 @dataclass
