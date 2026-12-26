@@ -1,0 +1,1 @@
+{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","instance":"api:8000","job":"api"},"value":[1798285023,"1"]}]}}

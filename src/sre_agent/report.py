@@ -1,5 +1,7 @@
+import json
 import re
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -21,6 +23,21 @@ class Finding(BaseModel):
     rationale: str
 
 
+class Evidence(BaseModel):
+    """An Evidence Board entry: compact data plus its pre-Alert baseline. Raw tool output is kept apart,
+    in graph state, under the same id, so the board stays small enough to hand to every Specialist."""
+
+    id: str
+    specialist: Literal["infra", "app", "knowledge"]
+    tool: str
+    args: dict[str, Any]  # validated tool arguments: which service this is about
+    timestamp: datetime
+    data: dict[str, Any]
+    baseline: dict[str, Any] | None = None
+    observed_at: datetime  # the instant data describes; a metric window ends here
+    baseline_at: datetime | None = None  # the same for baseline
+
+
 class TriageReport(BaseModel):
     """One report, two renderings: model_dump_json() and to_markdown() carry the same fields."""
 
@@ -29,6 +46,7 @@ class TriageReport(BaseModel):
     root_cause: str | None = None
     stop_reason: Literal["supervisor_done", "specialist_call_limit", "time_limit", "no_verifiable_source"]
     findings: list[Finding] = []
+    evidence: list[Evidence] = []
     checks_made: list[str] = []
     sources_not_checked: list[str] = []
     suggested_next_checks: list[str] = []
@@ -39,7 +57,17 @@ class TriageReport(BaseModel):
 
         root = self.root_cause or "No root cause determined."
         findings = "\n".join(
-            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale}" for f in self.findings
+            f"- **{f.specialist}**: {f.hypothesis} -> {f.verdict}. {f.rationale} Evidence: {', '.join(f.evidence_ids) or 'none'}." for f in self.findings
+        ) or "- none"
+        def compact(value: object) -> str:
+            return "`" + json.dumps(value).replace("`", "'") + "`"  # tool output: kept inside a code span
+
+        def when(at: datetime | None) -> str:
+            return at.isoformat(timespec="seconds") if at else "n/a"
+
+        evidence = "\n".join(
+            f"- {e.id} ({e.specialist}, {e.tool} {compact(e.args)}): {compact(e.data)} at {when(e.observed_at)}, "
+            f"baseline {compact(e.baseline)} at {when(e.baseline_at)}" for e in self.evidence
         ) or "- none"
         return (
             "# Triage Report\n\n"
@@ -48,6 +76,7 @@ class TriageReport(BaseModel):
             f"**Root cause:** {root}\n\n"
             f"**Stopped because:** {self.stop_reason}\n\n"
             f"## Findings\n\n{findings}\n\n"
+            f"## Evidence\n\n{evidence}\n\n"
             f"## Checks made\n\n{bullets(self.checks_made)}\n\n"
             f"## Sources not checked\n\n{bullets(self.sources_not_checked)}\n\n"
             f"## Suggested next checks\n\n{bullets(self.suggested_next_checks)}\n"
