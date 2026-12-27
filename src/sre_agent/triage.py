@@ -437,6 +437,8 @@ def symptom_named(text: str, service: str, board: list[Evidence]) -> str:
     neither a Root Cause nor a refutation depends on how the model words it. Its own words when there is no symptom."""
     said = re.sub(r"[\W_]", "", text).casefold()
     shown = [s for e in board if e.args.get("service") == service for s in e.symptoms]
+    if said.startswith("restart"):  # that is how it came back; what took it down is the Hypothesis, when the board shows it
+        said = next((s.replace("_", "") for s in shown if s in ("stopped", "crashed", "oom_killed")), said)
     fallback = "restarted" if said.startswith("restart") else " ".join(text.split())  # e.g. "restarts_15m is 1", not read yet
     return next((s for s in SYMPTOMS if s.replace("_", "") == said), shown[0] if shown else fallback)
 

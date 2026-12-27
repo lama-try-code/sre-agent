@@ -512,8 +512,9 @@ def test_a_restart_that_went_well_does_not_take_the_time_of_a_later_stop(sources
     report = run(sources, ask("infra", "api restarted", "c1"), call(("restart_count", {"service": "api"})), finding("supported", ["E2"]), done())
 
     assert report.root_cause is None
-    assert "same before the Alert" in report.findings[0].rationale
-    assert report.evidence[0].symptoms["stopped"] == "new"  # the stop itself is
+    assert report.findings[0].hypothesis == "api stopped"  # what took it down is tested, not how it came back
+    assert report.evidence[0].symptoms["stopped"] == "new"
+    assert report.evidence[1].symptoms["restarted"] == "same before the Alert"
 
 
 @pytest.mark.parametrize(("state", "root_cause"), [(STOPPED, "api stopped"), ({"Status": "exited", "ExitCode": 1}, "api crashed")])
@@ -544,3 +545,16 @@ def test_the_same_stop_gets_the_same_verdict_whenever_it_is_triaged(sources, tri
     report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
     assert report.root_cause == "api stopped"
+
+
+def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sources):
+    # as Docker reports it between two crashes: running, exit code back to 0, healthy
+    down, up_again = _minutes(-1.4, -1.2, -0.6), _minutes(-1.3, -0.9, -0.1)
+    sources |= {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
+                "prometheus": fx.prometheus(lambda at: not any(a <= at < b for a, b in zip(down, up_again, strict=True)), up_again)}
+
+    report = run(sources, ask("infra", "api restarted", "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api crashed"
+    assert report.evidence[0].data["state"] == "restarting"
+    assert report.evidence[0].data["exit_code"] is None  # the 0 is not from the crash

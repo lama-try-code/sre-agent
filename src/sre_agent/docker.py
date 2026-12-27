@@ -37,7 +37,7 @@ class DockerSource:
         s = container["State"]
         ended = s["FinishedAt"]
         return ServiceState(
-            state=_state(s), exit_code=s["ExitCode"], oom_killed=s["OOMKilled"],
+            state=_state(s), exit_code=None if s["Status"] == "running" else s["ExitCode"], oom_killed=s["OOMKilled"],
             health=s.get("Health", {}).get("Status"),  # None when the image defines no healthcheck
             restart_count=container["RestartCount"],
             ended_at=ended if datetime.fromisoformat(ended).year > 1 else None,  # Docker writes year 1 for never

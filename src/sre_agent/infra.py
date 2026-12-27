@@ -30,7 +30,7 @@ class ServiceState:
     """What a platform that runs services says about one of them now."""
 
     state: str  # running, restarting, or one of SYMPTOMS
-    exit_code: int  # of the last exit
+    exit_code: int | None  # of the last exit; None when the platform no longer says
     oom_killed: bool
     health: str | None  # "unhealthy" counts as a symptom; None when it has no health check
     restart_count: int  # by the platform itself; how far back it counts differs per platform
@@ -102,7 +102,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             data = {
                 "state": s.state,
                 "exit_code": s.exit_code,
-                "signal": s.exit_code - 128 if s.exit_code > 128 else None,
+                "signal": s.exit_code - 128 if s.exit_code and s.exit_code > 128 else None,
                 "health": s.health,
                 "oom_killed": s.oom_killed,
                 "restart_count": s.restart_count,
@@ -124,7 +124,10 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
                 failed = [*(["oom_killed"] if s.oom_killed else ["crashed"] if s.exit_code else []), "restarted"]
             # the restart count covers the service's whole life; only a restart near the Alert is a symptom
             elif running and s.restart_count > 0 and ended_at and ended_at >= alert_start - limits[service].gap:
-                failed = ["restarted"]
+                # The platform restarts only what ended by itself. shortcut: how it ended is gone once it runs again, so
+                # a clean exit or an OOM kill also reads as crashed; read the platform's events when that matters.
+                failed = ["crashed", "restarted"]
+                data["state"] = "restarting"  # not "running": the model takes that for proof that nothing failed
             onset, began_at = "unknown", None
             if s.state == "stopped" and ended_at:
                 onset, began_at = date_event(history, alert_start, latest_onset, limits[service], ended_at)
