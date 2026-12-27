@@ -10,7 +10,14 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from langchain_core.tools import StructuredTool
 from pydantic import create_model
 
-from sre_agent.onset import ONSET_SLACK, History, OnsetLimits, baseline_at, find_onset
+from sre_agent.onset import (
+    ONSET_SLACK,
+    History,
+    OnsetLimits,
+    baseline_at,
+    date_event,
+    find_onset,
+)
 from sre_agent.report import Onset
 
 SOURCE_TIMEOUT_S = 10
@@ -118,8 +125,12 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             # the restart count covers the service's whole life; only a restart near the Alert is a symptom
             elif running and s.restart_count > 0 and ended_at and ended_at >= alert_start - limits[service].gap:
                 failed = ["restarted"]
-            onset, began_at = find_onset(history, alert_start, latest_onset, limits[service], ended_at, running,
-                                         looping=s.restart_count > running) if failed else ("unknown", None)
+            onset, began_at = "unknown", None
+            if s.state == "stopped" and ended_at:
+                onset, began_at = date_event(history, alert_start, latest_onset, limits[service], ended_at)
+            elif failed:
+                onset, began_at = find_onset(history, alert_start, latest_onset, limits[service], ended_at, running,
+                                             looping=s.restart_count > running)
             symptoms: dict[str, Onset] = dict.fromkeys(failed, onset)
             # nothing says since when these hold
             if not failed and not running:  # paused, created, dead
@@ -150,11 +161,14 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             def count(until: datetime) -> float | None:
                 return float(len(history.restarts(until - gap, until))) if history.starts else None
 
-            now, (onset, began_at) = count(observed_at), find_onset(history, alert_start, latest_onset, limits[service])
-            compared_at = baseline_at(alert_start, began_at if now else None)
+            now, onset, began_at = count(observed_at), "unknown", None
+            if now:  # what failed after the last restart is not a restart
+                last = history.restarts(observed_at - gap, observed_at)[-1]
+                onset, began_at = find_onset(history, alert_start, min(last + ONSET_SLACK, latest_onset), limits[service])
+            compared_at = baseline_at(alert_start, began_at)
             key = f"restarts_{limits[service].same_incident_gap_min:g}m"
             return Reading({key: now}, {key: count(compared_at)}, raw, observed_at, compared_at,
-                           {"restarted": onset} if now else {}, began_at if now else None)
+                           {"restarted": onset} if now else {}, began_at)
 
         tools.append(StructuredTool.from_function(
             restart_count, name="restart_count", args_schema=args_for(histories),

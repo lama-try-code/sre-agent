@@ -23,16 +23,17 @@ def docker(fixture: str) -> DockerSource:
     return DockerSource({"api": "sre-sandbox-api-1"}, inspect=lambda container: load(fixture))
 
 
-def prometheus(up=lambda at: True, starts=(), since: datetime | None = None, no_data: bool = False) -> PrometheusSource:
+def prometheus(up=lambda at: True, starts=(), since: datetime | None = None, no_data: bool = False, not_recorded=None) -> PrometheusSource:
     """Answers a range query as Prometheus does: the samples it scraped, every 15 seconds, with their own times.
-    up says whether the service answered at an instant; starts are its restarts; recording began at since."""
+    up says whether the service answered at an instant; starts are its restarts; recording began at since and
+    paused between the two instants of not_recorded."""
 
     def fetch(query: str, at: datetime):
         metric, seconds = re.fullmatch(r'(up|process_start_time_seconds)\{job="api"\}\[(\d+)s\]', query).groups()
         values = []
         for i in reversed(range(0, int(seconds), 15)):
             t = at - timedelta(seconds=i)
-            if no_data or (since and t < since):
+            if no_data or (since and t < since) or (not_recorded and not_recorded[0] <= t < not_recorded[1]):
                 continue
             if metric == "up":
                 values.append([t.timestamp(), "1" if up(t) else "0"])

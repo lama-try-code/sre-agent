@@ -488,3 +488,47 @@ def test_a_long_history_does_not_reach_the_model(sources):
         return json.dumps(compact_evidence([e]))
 
     assert len(shown_to_the_model(24)) == len(shown_to_the_model(1)) < 500
+
+
+def _minutes(*values):
+    return [fx.ALERT_START + timedelta(minutes=m) for m in values]
+
+
+def test_a_stop_after_the_alert_does_not_take_the_time_of_an_earlier_crash(sources):
+    crashed, back = _minutes(-1, -0.5)
+    sources |= {"docker": _container(5, RestartCount=1, **STOPPED), "prometheus": fx.prometheus(lambda at: not crashed <= at < back, [back])}
+
+    report = run(sources, *INFRA_SUPPORTED, done())
+
+    assert report.root_cause is None
+    assert "after the Alert" in report.findings[0].rationale
+
+
+def test_a_restart_that_went_well_does_not_take_the_time_of_a_later_stop(sources):
+    stopped, healed, stopped_again = _minutes(-12, -10, -1)
+    sources |= {"docker": _container(-1, **STOPPED),
+                "prometheus": fx.prometheus(lambda at: at < stopped or healed <= at < stopped_again, [healed])}
+
+    report = run(sources, ask("infra", "api restarted", "c1"), call(("restart_count", {"service": "api"})), finding("supported", ["E2"]), done())
+
+    assert report.root_cause is None
+    assert "same before the Alert" in report.findings[0].rationale
+    assert report.evidence[0].symptoms["stopped"] == "new"  # the stop itself is
+
+
+@pytest.mark.parametrize(("state", "root_cause"), [(STOPPED, "api stopped"), ({"Status": "exited", "ExitCode": 1}, "api crashed")])
+def test_a_failure_soon_after_make_up_is_new(sources, state, root_cause):
+    # `make down` for ten minutes also stops Prometheus; the start after that is no failure
+    down, up_again, failed = _minutes(-22, -12, -1)
+    sources |= {"docker": _container(-1, **state), "prometheus": fx.prometheus(lambda at: at < failed, [up_again], not_recorded=(down, up_again))}
+
+    report = run(sources, ask("infra", root_cause, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == root_cause
+
+
+def test_a_first_crash_after_the_alert_does_not_take_the_time_of_an_earlier_deploy(sources):
+    down, back = _minutes(-10.5, -10)
+    sources |= {"docker": _container(5, Status="restarting", ExitCode=1, RestartCount=1), "prometheus": fx.prometheus(lambda at: not down <= at < back, [back])}
+
+    assert run(sources, ask("infra", "api crashed", "c1"), finding("supported", ["E1"]), done()).evidence[0].symptoms["crashed"] != "new"

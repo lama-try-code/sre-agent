@@ -51,7 +51,8 @@ class OnsetLimits:
 
 def _outages(history: History, ended_at: datetime | None, until: datetime) -> list[tuple[datetime, datetime]]:
     """Every stretch the service was failing, from missing answers, restarts and its last exit."""
-    found = [(s, s) for s in history.starts[1:]] + ([(ended_at, ended_at)] if ended_at else [])
+    # a start after a pause in the recording is no failure; slack, as clocks differ and a sample can look older than its process
+    found = [(s, s) for s in history.starts[1:] if history.up_at(s - ONSET_SLACK) is not None] + ([(ended_at, ended_at)] if ended_at else [])
     down_since = None
     for at, up in history.up:
         if not up:
@@ -71,9 +72,29 @@ def _outages(history: History, ended_at: datetime | None, until: datetime) -> li
     return merged
 
 
+def date_event(history: History | None, alert_start: datetime, latest: datetime, limits: OnsetLimits, at: datetime) -> tuple[Onset, datetime | None]:
+    """When something that happens once, like a clean stop, happened: at its own time, whatever failed around it."""
+    if at < alert_start - limits.lookback:
+        return "long before the Alert", at
+    if at > latest:
+        return "after the Alert", at
+    if not history or not history.up or _answered_since(history, alert_start, at):
+        return "unknown", None
+    if not any(up for _, up in history.up):
+        return "same before the Alert", None
+    before = history.up_at(baseline_at(alert_start, at))
+    return ("unknown" if before is None else "new" if before else "same before the Alert"), at
+
+
+def _answered_since(history: History, alert_start: datetime, ended_at: datetime) -> bool:
+    """Something else has answered for this service since it went down."""
+    last_at, last_up = history.up[-1]
+    return last_up and ended_at < alert_start - ONSET_SLACK and last_at > ended_at + ONSET_SLACK
+
+
 def find_onset(history: History | None, alert_start: datetime, latest: datetime, limits: OnsetLimits,
                ended_at: datetime | None = None, running: bool = True, looping: bool = False) -> tuple[Onset, datetime | None]:
-    """When the incident behind the service's last failure began, and what that means for the Alert.
+    """When the incident behind the service's last crash or restart began, and what that means for the Alert.
 
     ended_at is its last exit when the platform knows it; looping: it was restarted before that exit too.
     latest is the last instant that can still explain the Alert."""
@@ -87,16 +108,16 @@ def find_onset(history: History | None, alert_start: datetime, latest: datetime,
         return "unknown", None
     if not any(up for _, up in history.up):
         return "same before the Alert", None
-    last_at, last_up = history.up[-1]
-    if not running and ended_at and ended_at < alert_start - ONSET_SLACK and last_up and last_at > ended_at + ONSET_SLACK:
-        return "unknown", None  # something else has answered for this service since
+    if not running and ended_at and _answered_since(history, alert_start, ended_at):
+        return "unknown", None
     first = len(outages) - 1
     while first and outages[first][0] - outages[first - 1][1] <= limits.gap:
         first -= 1
     began = outages[first][0]
     if began < alert_start - limits.lookback:
         return "long before the Alert", began
-    if running and first == len(outages) - 1 and outages[first][1] <= alert_start - BASELINE_BEFORE:
+    recovered = running or (ended_at and ended_at > latest)  # then the last exit is not one of these outages
+    if recovered and first == len(outages) - 1 and outages[first][1] <= alert_start - BASELINE_BEFORE:
         return "same before the Alert", began  # one restart, and it was fine again before the Alert
     before = history.up_at(baseline_at(alert_start, began))
     return ("new" if before else "unknown"), began

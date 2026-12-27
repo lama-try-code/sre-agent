@@ -5,3 +5,5 @@ Assumptions, an engineer's experience and telemetry can each be wrong, and evide
 ## Consequences
 
 Incidents with No Precedent can never reach supported until a matching document exists; that is intended, and the report says so instead of inventing a cause.
+
+A Specialist's Finding may also say supported. That is the Specialist's own opinion about one Hypothesis; only the Gate decides the report's Verdict and Root Cause.
