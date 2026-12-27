@@ -1,0 +1,14 @@
+id: adr-0003-only-the-gate-supports
+language: python
+severity: error
+message: 'ADR-0003: only apply_gate() in gate.py may set the Verdict "supported". Return the Finding a Specialist gave and let the Gate decide.'
+files: ["src/**"]
+ignores: ["src/sre_agent/gate.py"]
+rule:
+  any:
+    - kind: keyword_argument
+      regex: ^verdict\s*=([^=]|\n)*["']supported["']
+    - kind: pair
+      regex: ^["']verdict["']\s*:(.|\n)*["']supported["']
+    - kind: assignment
+      regex: ^[\w.]*(verdict|\[["']verdict["']\])\s*(:[^=]*)?=([^=]|\n)*["']supported["']

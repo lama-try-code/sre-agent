@@ -1,4 +1,5 @@
 import hashlib
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -26,6 +27,11 @@ class Alert(BaseModel):
     ends_at: datetime | None = None
     source_url: str | None = None
     raw: Any = None
+
+
+def without_lone_surrogates(data: Any) -> Any:
+    """JSON data that can be written as UTF-8: half of a \\ud83d-style pair parses, but no file can hold it."""
+    return json.loads(json.dumps(data, ensure_ascii=False).encode("utf-8", "replace"))
 
 
 SERVICE_LABELS = ("service", "job", "app", "namespace", "host")
@@ -65,6 +71,7 @@ def alerts_from_alertmanager(payload: Any) -> list[Alert]:
 
     Raises ValueError naming the bad field, e.g. `alerts[0].startsAt`.
     """
+    payload = without_lone_surrogates(payload)
     entries = payload.get("alerts") if isinstance(payload, dict) else None
     if not isinstance(entries, list) or not entries:
         raise ValueError("alerts: missing, empty or not a list")

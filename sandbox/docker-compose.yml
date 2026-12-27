@@ -8,6 +8,7 @@ x-app-env: &app-env
 services:
   postgres:
     image: postgres:17-alpine
+    volumes: ["postgres:/var/lib/postgresql/data"]
     environment:
       POSTGRES_USER: sandbox
       POSTGRES_PASSWORD: sandbox
@@ -19,6 +20,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    volumes: ["redis:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -52,12 +54,13 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.5.0
-    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["127.0.0.1:9090:9090"]  # loopback only: no auth on the sandbox
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "prometheus:/prometheus"]
+    ports: ["127.0.0.1:19090:9090"]  # loopback only: no auth on the sandbox; Windows may reserve 9090
 
   loki:
     image: grafana/loki:3.5.0
     command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes: ["loki:/loki"]
     ports: ["127.0.0.1:3100:3100"]  # loopback only: no auth on the sandbox
 
   alloy:
@@ -68,3 +71,10 @@ services:
       # :ro protects the file only; the Docker API is still full access. Local sandbox trust only.
       - /var/run/docker.sock:/var/run/docker.sock:ro
     depends_on: [loki]
+
+# Metrics and logs of past incidents outlive the containers; only `make reset` deletes them.
+volumes:
+  postgres:
+  redis:
+  prometheus:
+  loki:
