@@ -82,6 +82,8 @@ class GateResult(BaseModel):
     """What the Gate made of one Hypothesis, and the ids it rests on."""
 
     hypothesis: str
+    service: str  # the Hypothesis's own parts, as in Finding
+    state: str
     verdict: Verdict
     label: Literal["passed", "suspected, no documentation", "suspected, not confirmed by documentation",
                    "suspected, not shown to be new", "lead, no evidence", "contradicted, findings disagree"]
@@ -95,6 +97,8 @@ class TriageReport(BaseModel):
     alert_titles: list[str]
     verdict: Verdict
     root_cause: str | None = None
+    root_cause_service: str | None = None  # the same Root Cause in parts, so that score() does not split text
+    root_cause_state: str | None = None
     stop_reason: Literal["gate_passed", "supervisor_done", "supervisor_failed", "specialist_call_limit", "time_limit", "no_verifiable_source"]
     findings: list[Finding] = []
     gate: list[GateResult] = []

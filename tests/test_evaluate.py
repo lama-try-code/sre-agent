@@ -1,0 +1,269 @@
+"""The eval harness: Faults, healing, invalid runs and what is recorded. The Sandbox and the model are stand-ins."""
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fake_model import ask, scripted
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
+
+from sre_agent import evaluate
+from sre_agent.infra import ServiceState
+from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.onset import History
+from sre_agent.scoring import load_scenarios
+from sre_agent.triage import TriageConfig
+
+ROOT = Path(__file__).parent.parent
+
+
+class Sandbox:
+    """Containers and their history, driven by the make targets the harness calls."""
+
+    specialist = "infra"
+
+    def __init__(self):
+        self.services = {"api": "api", "worker": "worker"}
+        self.stopped_at: datetime | None = None
+        self.calls: list[str] = []
+        self.clock_offset = timedelta(seconds=-4)  # seen on the owner's PC: Docker's clock ran behind
+        self.fault_works, self.fails, self.healthy = True, set(), True
+
+    def make(self, target):
+        self.calls.append(target)
+        if target in self.fails:
+            raise evaluate.EnvironmentFailure(f"make {target} failed")
+        if target == "heal":
+            self.stopped_at = None
+        elif self.fault_works:
+            self.stopped_at = datetime.now(UTC) + self.clock_offset
+
+    def status(self, service):
+        down = service == "api" and self.stopped_at
+        return ServiceState(state="stopped" if down else "running", exit_code=0 if down else None, oom_killed=False, health="healthy",
+                            restart_count=0, ended_at=self.stopped_at.isoformat() if down else None, raw={})
+
+    def history(self, service, start, end):
+        samples = [start + timedelta(seconds=5 * i) for i in range(int((end - start).total_seconds() / 5) + 1)]
+        down = self.stopped_at if service == "api" else None
+        return History([(t, self.healthy and not (down and t >= down)) for t in samples], [start - timedelta(days=1)]), {}
+
+
+@pytest.fixture
+def sandbox(monkeypatch):
+    s = Sandbox()
+    monkeypatch.setattr(evaluate, "make", s.make)
+    monkeypatch.setattr(evaluate.time, "sleep", lambda seconds: None)
+    return s
+
+
+@pytest.fixture
+def scenarios():
+    return load_scenarios(ROOT / "scenarios", services={"api", "worker"}, tools={"service_status"})
+
+
+def finding(verdict, evidence=(), citations=()):
+    return AIMessage(content=json.dumps({"verdict": verdict, "evidence_ids": list(evidence), "citation_ids": list(citations), "rationale": ""}))
+
+
+def call(name, **args):
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
+
+
+GOOD_RUN = (ask("infra", "api stopped", "c1"), finding("supported", ["E1"]), call("search_knowledge_base", query="container stopped"),
+            call("read_document", section=1), finding("supported", ["E1"], ["C1"]))
+
+
+def run(sandbox, scenarios, model=None, runs=1, **over):
+    return evaluate.evaluate(scenarios, **{"eval_id": "e1", "runs": runs, "config": TriageConfig(), "model": model or scripted(*GOOD_RUN * runs),
+                                           "adapters": {"docker": sandbox}} | over)
+
+
+def raising(error):
+    def triage(*args, **kwargs):
+        raise error
+
+    return triage
+
+
+def test_a_right_diagnosis_passes_and_the_alert_starts_when_the_fault_happened(sandbox, scenarios, tmp_path):
+    (tmp_path / "r.md").write_text("# Service stopped\n\nThe container is stopped.\n", encoding="utf-8")
+    load_runbooks(tmp_path / "kb.db", tmp_path / "r.md", reviewer="Lam Do")
+
+    runs, interrupted = run(sandbox, scenarios, adapters={"docker": sandbox, "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}, runs=2)
+
+    assert [(r["run_id"], r["result"]) for r in runs] == [("e1-infra-outage-api-stopped-1", "pass"), ("e1-infra-outage-api-stopped-2", "pass")]
+    assert not interrupted
+    assert sandbox.calls == ["fault-api-stopped", "heal"] * 2
+    [r, _] = runs
+    [api] = [e for e in r["report"]["evidence"] if e["args"] == {"service": "api"}]
+    assert datetime.fromisoformat(r["alert_started_at"]) == datetime.fromisoformat(api["data"]["finished_at"])  # Docker's clock, as in the Evidence
+    assert -6 < r["fault_minus_pc_clock_s"] < -3
+    assert (r["steps"], r["tool_calls"], r["tokens"]) == (2, {"asked": 2, "failed": 0, "repeated": 0}, None)
+    assert r["triage_duration_s"] >= 0
+
+
+@pytest.mark.parametrize("target", ["fault-api-stopped", "triage"])
+def test_ctrl_c_still_heals_and_keeps_the_finished_runs(sandbox, scenarios, monkeypatch, target):
+    done = []
+
+    def second_time(*args):
+        done.append(1)
+        if len(done) == 2:
+            raise KeyboardInterrupt
+
+    real_make, real_triage = evaluate.make, evaluate.triage
+    monkeypatch.setattr(evaluate, "make", lambda t: (real_make(t), second_time() if t == target else None))
+    monkeypatch.setattr(evaluate, "triage", lambda *a, **k: (second_time() if target == "triage" else None, real_triage(*a, **k))[1])
+
+    runs, interrupted = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 9), runs=3)
+
+    assert interrupted
+    assert len(runs) == 1
+    assert sandbox.calls == ["fault-api-stopped", "heal"] * 2
+    assert sandbox.stopped_at is None
+
+
+def test_a_dead_model_or_a_crash_is_the_assistants_failure_and_the_sandbox_is_healed(sandbox, scenarios, monkeypatch):
+    monkeypatch.setattr(evaluate, "triage", raising(RuntimeError("boom")))
+
+    [r], _ = run(sandbox, scenarios)
+
+    assert (r["result"], r["report"]) == ("inconclusive", None)
+    assert "boom" in r["reason"]
+    assert sandbox.calls[-1] == "heal"
+
+
+@pytest.mark.parametrize(("broken", "reason"), [
+    ({"fault_works": False}, "did not take"),
+    ({"fails": {"fault-api-stopped"}}, "make fault-api-stopped failed"),
+    ({"healthy": False}, "not healthy"),
+    ({"clock_offset": timedelta(minutes=-5)}, "clock"),
+])
+def test_a_failure_of_the_environment_is_invalid_and_not_triaged(sandbox, scenarios, monkeypatch, broken, reason):
+    vars(sandbox).update(broken)
+    monkeypatch.setattr(evaluate, "triage", raising(AssertionError("must not run")))
+
+    [r], _ = run(sandbox, scenarios)
+
+    assert r["result"] == "invalid"
+    assert reason in r["reason"]
+    assert sandbox.calls[-1] == "heal"
+
+
+def test_a_fault_that_ends_during_the_triage_is_invalid(sandbox, scenarios, monkeypatch):
+    real = evaluate.triage
+    monkeypatch.setattr(evaluate, "triage", lambda *a, **k: (real(*a, **k), setattr(sandbox, "stopped_at", None))[0])
+
+    [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
+
+    assert (r["result"], r["report"]["verdict"]) == ("invalid", "inconclusive")
+
+
+def test_a_failed_heal_is_recorded(sandbox, scenarios):
+    sandbox.fails = {"heal"}
+
+    [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
+
+    assert "make heal failed" in r["heal_error"]
+
+
+@pytest.mark.parametrize("target", ["reset", "down", "up", "eval", "-n", "heal up", "heal; reset", "fault-", "fault-x\n", ""])
+def test_only_fault_and_heal_targets_can_be_run(monkeypatch, target):
+    monkeypatch.setattr(evaluate.subprocess, "run", raising(AssertionError("must not start")))
+
+    with pytest.raises(ValueError, match="only"):
+        evaluate.make(target)
+
+
+def test_make_runs_without_a_shell_and_reports_a_failure(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(evaluate.subprocess, "run", lambda cmd, **kw: seen.update(cmd=cmd, **kw) or SimpleNamespace(returncode=2, stderr="no rule"))
+
+    with pytest.raises(evaluate.EnvironmentFailure, match="no rule"):
+        evaluate.make("fault-api-stopped")
+    assert seen["cmd"] == ["make", "-f", "Makefile", "fault-api-stopped"]
+    assert not seen.get("shell")
+
+
+def test_agent_code_does_not_import_the_harness():
+    importers = [p.name for p in (ROOT / "src/sre_agent").glob("*.py")
+                 if re.search(r"^\s*(from|import)\b.*\b(evaluate|scoring)\b", p.read_text(encoding="utf-8"), re.MULTILINE)]
+
+    assert importers == ["evaluate.py"]
+
+
+def reply(usage=None, **tool_call):
+    calls = [{"id": "t1", "args": {}} | tool_call] if tool_call else []
+    return LLMResult(generations=[[ChatGeneration(message=AIMessage(content="", tool_calls=calls, usage_metadata=usage))]])
+
+
+def test_the_meter_counts_specialist_tool_calls_and_tokens():
+    usage = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110}
+    meter = evaluate.Meter()
+
+    meter.on_llm_end(reply(usage, name="ask_infra"))  # the Supervisor's own: a step, not a tool call
+    meter.on_llm_end(reply(usage, name="service_status"))
+    history = [ToolMessage("Error: no such service", tool_call_id="t1"), ToolMessage("Already read for this Hypothesis", tool_call_id="t2"),
+               ToolMessage("{}", tool_call_id="t3")]
+    meter.on_chat_model_start({}, [history])
+    meter.on_chat_model_start({}, [history])  # every call sends the whole history again
+
+    assert meter.tool_calls() == {"asked": 1, "failed": 1, "repeated": 1}
+    assert meter.tokens() == {"input": 200, "output": 20}
+
+    meter.on_llm_end(reply())  # one reply without usage: the sum would be too low
+    assert meter.tokens() is None
+
+
+@pytest.mark.parametrize(("over", "publishable"), [
+    ({}, True), ({"dirty": True}, False), ({"traced": False}, False), ({"interrupted": True}, False),
+])
+def test_only_a_clean_traced_and_complete_file_is_publishable(over, publishable):
+    data = evaluate.results(**{"eval_id": "e1", "commit": "abc", "dirty": False, "traced": True, "interrupted": False, "runs_per_scenario": 2,
+                               "model": {"model": "m", "provider": "openai", "base_url": "http://10.0.0.5/v1", "api_key_env": "KEY"},
+                               "config": TriageConfig(supervisor_prompt="a"), "knowledge_base_sha256": "k",
+                               "runs": [{"result": "pass"}, {"result": "invalid"}]} | over)
+
+    assert data["publishable"] is publishable
+    assert data["counts"] == {"pass": 1, "invalid": 1}
+    assert data["model"] == {"model": "m", "provider": "openai"}  # an endpoint's address is private
+    assert data["prompt_sha256"] == {"supervisor": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", "infra": None, "knowledge": None}
+
+
+def test_the_knowledge_base_hash_follows_its_content(tmp_path):
+    def build(name, text):
+        (tmp_path / "r.md").write_text(text, encoding="utf-8")
+        load_runbooks(tmp_path / name, tmp_path / "r.md", reviewer="Lam Do")
+        return evaluate.knowledge_sha256(tmp_path / name)
+
+    assert build("a.db", "# A\n\none\n") == build("b.db", "# A\n\none\n") != build("c.db", "# A\n\ntwo\n")
+
+
+def test_without_phoenix_nothing_is_injected(sandbox, monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluate, "phoenix_answers", lambda: False)
+    monkeypatch.setattr(evaluate, "build_adapters", lambda sources: {"docker": sandbox})
+    monkeypatch.setattr(evaluate, "OUT", tmp_path / "eval")
+
+    with pytest.raises(SystemExit, match="Phoenix"):
+        evaluate.main(["--clean", "--commit", "abc"])
+    assert sandbox.calls == []
+
+
+def test_no_trace_writes_a_file_that_may_not_be_published(sandbox, monkeypatch, tmp_path):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(evaluate, "build_adapters", lambda sources: {"docker": sandbox})
+    monkeypatch.setattr(evaluate, "build_chat_model", lambda cfg: scripted(*[AIMessage(content="")] * 3))
+    monkeypatch.setattr(evaluate, "OUT", tmp_path / "eval")
+
+    evaluate.main(["--clean", "--commit", "abc", "--no-trace", "--runs", "1"])
+
+    [file] = (tmp_path / "eval").glob("*.json")
+    data = json.loads(file.read_text(encoding="utf-8"))
+    assert (data["traced"], data["dirty"], data["publishable"], data["commit"]) == (False, False, False, "abc")
+    assert data["counts"] == {"inconclusive": 1}
+    assert not list((tmp_path / "eval").glob("*.db-journal"))

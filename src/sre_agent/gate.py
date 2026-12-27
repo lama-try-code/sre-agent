@@ -16,7 +16,7 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
     results = []
     for claim in dict.fromkeys(f.about for f in findings):
         about = [f for f in findings if f.about == claim]
-        hypothesis = about[0].hypothesis
+        claimed = {"hypothesis": about[0].hypothesis, "service": about[0].service, "state": about[0].state_or_change}
         refuted = any(f.verdict == "refuted" for f in about)
         shown = {e.id for e in board if e.onset_of(about[0])}  # the claimed state, not just anything about the service
         new = onset_on(board, about[0]) == "new"
@@ -27,19 +27,19 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
         leads = _ids([f.citation_ids for f in about if f.specialist == "knowledge"], citations_on_board)
         if evidence and refuted:
             # asking until a Specialist agrees must not work: seen with qwen2.5:7b, which gave both Verdicts on one Runbook
-            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="contradicted, findings disagree",
+            results.append(GateResult(**claimed, verdict="inconclusive", label="contradicted, findings disagree",
                                       evidence_ids=evidence, citation_ids=_ids([f.citation_ids for f in about], citations_on_board)))
         elif evidence and documented:
-            results.append(GateResult(hypothesis=hypothesis, verdict="supported", label="passed",
+            results.append(GateResult(**claimed, verdict="supported", label="passed",
                                       evidence_ids=evidence, citation_ids=documented))
         elif evidence:
-            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="suspected, not confirmed by documentation" if leads else "suspected, no documentation",
+            results.append(GateResult(**claimed, verdict="inconclusive", label="suspected, not confirmed by documentation" if leads else "suspected, no documentation",
                                       evidence_ids=evidence, citation_ids=leads))
         elif not_new and not refuted:
-            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="suspected, not shown to be new",
+            results.append(GateResult(**claimed, verdict="inconclusive", label="suspected, not shown to be new",
                                       evidence_ids=not_new, citation_ids=leads))
         elif leads and not refuted:
-            results.append(GateResult(hypothesis=hypothesis, verdict="inconclusive", label="lead, no evidence",
+            results.append(GateResult(**claimed, verdict="inconclusive", label="lead, no evidence",
                                       evidence_ids=[], citation_ids=leads))
     return results
 

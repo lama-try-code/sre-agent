@@ -1,0 +1,5 @@
+incident_category = "infrastructure outage"
+
+# Loaded into the eval's own Knowledge Base; each Citation shows who vetted them.
+runbooks = "sandbox/runbooks"
+reviewer = "Lam Do"

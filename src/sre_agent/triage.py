@@ -248,6 +248,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                          citations: list[Citation], raw: dict[str, Any]) -> str:
         t = tools_by_name.get(call["name"])
         if t is None:
+            problems.append(f"{specialist}: refused a call to {call['name']}, which is not one of its tools")
             return f"Error: no tool named {call['name']}."
         try:
             args = t.args_schema.model_validate(call["args"]).model_dump()
@@ -295,6 +296,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             specialist = call["name"].removeprefix("ask_")
             # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
             if call["name"] not in {t.name for t in tools}:
+                problems.append(f"supervisor: refused a call to {call['name']}, which is not one of its tools")
                 replies.append(ToolMessage(f"Not run: {call['name']} is not one of your tools.", tool_call_id=call["id"]))
                 continue
             if out_of_time():
@@ -393,6 +395,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         alert_titles=[a.title for a in alerts],
         verdict=accepted.verdict if accepted else "inconclusive",
         root_cause=accepted.hypothesis if accepted else None,
+        root_cause_service=accepted.service if accepted else None,
+        root_cause_state=accepted.state if accepted else None,
         gate=gate,
         citations=final["citations"],
         stop_reason=final["stop_reason"] or "supervisor_done",
