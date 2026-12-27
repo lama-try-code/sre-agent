@@ -58,6 +58,7 @@ def test_evidence_and_citation_make_the_hypothesis_supported_without_the_supervi
     report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
     assert (report.verdict, report.root_cause, report.stop_reason) == ("supported", "api stopped", "gate_passed")
+    assert (report.root_cause_service, report.root_cause_state) == ("api", "stopped")  # score() must not split text
     [c] = report.citations
     assert (c.id, c.specialist, c.kind, c.source, c.reviewer) == ("C1", "knowledge", "runbook", "stopped.md", "Lam Do")
     assert c.quote == "The container state is `stopped` with exit code 0."

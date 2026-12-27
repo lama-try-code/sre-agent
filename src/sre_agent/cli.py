@@ -43,14 +43,7 @@ def main(argv: list[str] | None = None) -> None:
         alerts = [alert_from_text(args.text)]
 
     cfg = tomllib.loads(args.config.read_text(encoding="utf-8"))
-    config = TriageConfig(
-        **cfg.get("triage", {}),
-        supervisor_prompt=_prompt(cfg, "supervisor"),
-        infra_prompt=_prompt(cfg, "infra"),
-        knowledge_prompt=_prompt(cfg, "knowledge"),
-        onset=cfg.get("onset", {}),
-    )
-    report = triage(alerts, config, model=build_chat_model(cfg["model"]), adapters=_adapters(cfg.get("sources", {})))
+    report = triage(alerts, triage_config(cfg), model=build_chat_model(cfg["model"]), adapters=build_adapters(cfg.get("sources", {})))
 
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "report.md").write_text(report.to_markdown(), encoding="utf-8")
@@ -69,6 +62,16 @@ def _load(args: argparse.Namespace) -> None:
     print(f"loaded {count} Runbook{'s' if count != 1 else ''} into {source['path']}")
 
 
+def triage_config(cfg: dict) -> TriageConfig:
+    return TriageConfig(
+        **cfg.get("triage", {}),
+        supervisor_prompt=_prompt(cfg, "supervisor"),
+        infra_prompt=_prompt(cfg, "infra"),
+        knowledge_prompt=_prompt(cfg, "knowledge"),
+        onset=cfg.get("onset", {}),
+    )
+
+
 def _prompt(cfg: dict, agent: str) -> str | None:
     path = Path(cfg.get("prompts", {}).get(agent, f"prompts/{agent}.md"))
     if not path.exists():
@@ -77,7 +80,7 @@ def _prompt(cfg: dict, agent: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def _adapters(sources: dict) -> dict:
+def build_adapters(sources: dict) -> dict:
     """Only sources present in [sources.*] are built; the rest are reported as not checked."""
     adapters = {}
     if "docker" in sources:

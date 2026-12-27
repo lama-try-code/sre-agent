@@ -1,6 +1,6 @@
 COMPOSE = docker compose -f sandbox/docker-compose.yml
 
-.PHONY: up down reset fault-api-stopped heal
+.PHONY: up down reset fault-api-stopped heal eval
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -18,3 +18,9 @@ fault-api-stopped:
 
 heal:
 	$(COMPOSE) up -d --wait
+
+# Every Scenario against the running Sandbox (`make up`), with Phoenix on; results in reports/eval/.
+# Other options: make eval RUNS=1 ARGS=--no-trace
+RUNS ?= 3
+eval:
+	uv run --locked --group eval python -m sre_agent.evaluate --runs $(RUNS) --commit $(shell git rev-parse HEAD) $(if $(shell git status --porcelain),,--clean) $(ARGS)

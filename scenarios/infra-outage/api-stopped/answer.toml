@@ -1,0 +1,21 @@
+# Root Cause here is the nearest cause the tools can show, not the deeper one a
+# postmortem looks for (Google SRE: "what's broken" versus "why").
+#
+# Impact:  no new orders are accepted. The worker stays healthy.
+# Trigger: the api was asked to stop. Who asked, and why, is not in the data.
+# Ruled out: out of memory (OOMKilled=false), a crash (exit code 0),
+#            a restart (count 0 before and during), the worker (unchanged).
+# Not known: planned or by mistake; whether traffic played a part.
+
+# Exit code 0 and a normal shutdown log: the process ended in an orderly way.
+[root_cause]
+service = "api"
+state = "stopped"
+
+# Without this reading the conclusion is a guess. The failed health check and
+# Prometheus up=0 are effects of the stop, so they are not required.
+# restart_count adds nothing in this incident.
+[[required_evidence]]
+tool = "service_status"
+service = "api"
+symptom = "stopped"

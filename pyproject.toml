@@ -26,6 +26,10 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+eval = [
+    "arize-phoenix-otel>=0.17.4",
+    "openinference-instrumentation-langchain>=0.1.94",
+]
 
 # Lint rules for ADRs: each message names the ADR and what to use instead. docs/agents/adr-checks.md lists them.
 [tool.ruff.lint]
@@ -44,4 +48,5 @@ extend-select = ["TID251", "S602", "S604", "S605", "S606"]  # S6xx: no shell, no
 
 [tool.ruff.lint.per-file-ignores]
 "src/sre_agent/docker.py" = ["TID251"]
+"src/sre_agent/evaluate.py" = ["TID251"]  # the eval harness, not the assistant: runs only `make heal` and `make fault-*`
 "tests/*" = ["TID251"]

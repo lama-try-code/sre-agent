@@ -1,0 +1,2 @@
+fault = "fault-api-stopped"  # make target; `make heal` undoes it
+service = "api"  # the service the Fault takes down: the eval waits for it and dates the Alert by its exit

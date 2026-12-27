@@ -273,7 +273,7 @@ def test_failed_first_look_is_reported_and_the_triage_goes_on():
 
     assert report.evidence == []
     assert report.stop_reason == "supervisor_done"
-    assert report.model_problems == ["first look at api: Error: docker is not running"]
+    assert report.model_problems == ["source failed: service_status api: docker is not running"]
 
 
 def test_malformed_hypothesis_is_retried_instead_of_crashing():
@@ -446,3 +446,29 @@ def test_an_answer_no_parser_can_read_does_not_lose_the_report(broken):
 
     assert report.stop_reason == "supervisor_failed"
     assert report.model_problems == ["supervisor: unreadable final answer"] * 3
+
+
+@pytest.mark.parametrize("with_a_valid_call", [False, True])
+@pytest.mark.parametrize("agent", ["supervisor", "infra"])
+def test_a_write_tool_is_refused_and_the_report_shows_the_attempt(agent, with_a_valid_call):
+    # ADR-0004: always refused in eval mode, which has no switch of its own: triage() offers no write tool at all
+    sources, start = _stopped_api_sources()
+    write = {"name": "restart_service", "args": {"service": "api"}, "id": "w1"}
+    valid = {"supervisor": ask("infra", "api stopped", "c1"), "infra": _call("service_status", {"service": "api"}, "t1")}[agent].tool_calls
+    attempt = AIMessage(content="", tool_calls=[*(valid if with_a_valid_call else []), write])
+    answer = AIMessage(content=json.dumps({"verdict": "inconclusive", "rationale": ""}))
+    model = scripted(attempt, *([answer] if with_a_valid_call else []), done()) if agent == "supervisor" else scripted(
+        ask("infra", "api stopped", "c1"), attempt, answer, done())
+
+    report = triage([alert_from_text("api down").model_copy(update={"starts_at": start})], TriageConfig(), model=model, adapters=sources)
+
+    assert [p for p in report.model_problems if p.startswith(f"{agent}: ") and "restart_service" in p]
+    assert {e.tool for e in report.evidence} == {"service_status"}
+
+
+def test_a_write_tool_beside_an_unusable_question_is_still_reported():
+    attempt = AIMessage(content="", tool_calls=[{"name": "ask_infra", "args": {}, "id": "c1"}, {"name": "restart_service", "args": {}, "id": "w1"}])
+
+    report = triage(API_DOWN, TriageConfig(), model=scripted(attempt, done()), adapters=ALL_SPECIALISTS)
+
+    assert "restart_service" in report.model_problems[0]

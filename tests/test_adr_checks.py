@@ -27,7 +27,8 @@ def test_the_documents_agents_md_points_to_exist():
 
 
 def test_specialists_get_only_their_own_read_tools():
-    # a new tool must be added here on purpose, after checking that it only reads (ADR-0004)
+    # a new tool must be added here on purpose, after checking that it only reads (ADR-0004).
+    # A write tool must also be refused in eval mode, which needs a mechanism that does not exist yet.
     sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.was_up(), "knowledge_base": KnowledgeSource("kb.db")}
 
     assert {t.name for t in build_infra_tools(sources, fx.ALERT_START)} == {"service_status", "restart_count"}

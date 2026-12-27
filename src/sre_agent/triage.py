@@ -59,6 +59,7 @@ MAX_SPECIALIST_TOOL_ROUNDS = 4
 # Extra tries when an agent's reply can be neither routed nor read. Some servers silently drop a call to a
 # tool that was not offered, so an empty reply is a failure, never "finished".
 MAX_REPLY_RETRIES = 2
+SOURCE_FAILED = "source failed:"  # starts a model_problems entry that is not the assistant's doing
 NO_PRECEDENT = "No Precedent: nothing in the Knowledge Base is relevant enough."
 
 
@@ -153,6 +154,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             if not bad_args and (any(name in tool_names for name in called) or (not called and is_final(reply))):
                 return reply
             problem = f"no service and state in {bad_args}" if bad_args else f"called unknown tools {called}" if called else "malformed tool call" if reply.invalid_tool_calls else "unreadable final answer" if reply.content else "empty reply"
+            if bad_args and (unknown := [name for name in called if name not in tool_names]):
+                problem += f"; called unknown tools {unknown}"
             problems.append(f"{agent}: {problem}")
             fix = ("Send the call again with `service` and `state_or_change` as plain text." if bad_args
                    else "Call one of them, if any, or reply with only the final JSON.")
@@ -248,11 +251,17 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                          citations: list[Citation], raw: dict[str, Any]) -> str:
         t = tools_by_name.get(call["name"])
         if t is None:
+            problems.append(f"{specialist}: refused a call to {call['name']}, which is not one of its tools")
             return f"Error: no tool named {call['name']}."
         try:
             args = t.args_schema.model_validate(call["args"]).model_dump()
+        except ValidationError as e:
+            return f"Error: {e}"  # the model's own mistake; it can call again
+        try:
             result = t.func(**args)
-        except (ValidationError, ValueError, KeyError, OSError) as e:
+        except (ValueError, KeyError, OSError) as e:
+            if specialist == "infra":  # a Knowledge tool also refuses a wrong call this way
+                problems.append(f"{SOURCE_FAILED} {t.name} {args['service']}: {e}")
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
         if isinstance(result, Reading):
             ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
@@ -283,9 +292,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         for service in configured:
             if out_of_time():
                 break
-            result = record_tool_call("infra", toolsets["infra"], {"name": "service_status", "args": {"service": service}}, new, [], raw)
-            if result.startswith("Error:"):
-                problems.append(f"first look at {service}: {result}")
+            record_tool_call("infra", toolsets["infra"], {"name": "service_status", "args": {"service": service}}, new, [], raw)
         return new, raw
 
     def specialists(state: State) -> dict:
@@ -295,6 +302,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             specialist = call["name"].removeprefix("ask_")
             # every tool call needs a reply, or OpenAI-compatible endpoints reject the history
             if call["name"] not in {t.name for t in tools}:
+                problems.append(f"supervisor: refused a call to {call['name']}, which is not one of its tools")
                 replies.append(ToolMessage(f"Not run: {call['name']} is not one of your tools.", tool_call_id=call["id"]))
                 continue
             if out_of_time():
@@ -393,6 +401,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         alert_titles=[a.title for a in alerts],
         verdict=accepted.verdict if accepted else "inconclusive",
         root_cause=accepted.hypothesis if accepted else None,
+        root_cause_service=accepted.service if accepted else None,
+        root_cause_state=accepted.state if accepted else None,
         gate=gate,
         citations=final["citations"],
         stop_reason=final["stop_reason"] or "supervisor_done",

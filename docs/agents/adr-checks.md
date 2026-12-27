@@ -16,11 +16,13 @@ When code, a test or a review finding disagrees with an ADR, change the code, or
 | 0003 | The Knowledge step is graph code, not a model choice | `test_evidence_and_citation_make_the_hypothesis_supported_without_the_supervisor_asking_for_documentation` |
 | 0003 | Mitigations need a Citation and a reason they fit | not enforced: Mitigations do not exist yet |
 | 0004 | Typed, read-only tools; service names come from the configuration | `test_specialists_get_only_their_own_read_tools`, `test_tools_register_only_for_configured_sources_and_constrain_service_to_configured_names` |
-| 0004 | Only a source adapter starts a program; no shell | lint: `ruff`, TID251, S602, S604, S605, S606 |
+| 0004 | Only a source adapter starts a program; no shell. The eval harness, which the assistant never imports, may run `make heal` and `make fault-*` | lint: `ruff`, TID251, S602, S604, S605, S606; `test_only_fault_and_heal_targets_can_be_run`, `test_agent_code_does_not_import_the_harness` |
+| 0004 | A write tool is refused in eval mode | `test_a_write_tool_is_refused_and_the_report_shows_the_attempt` (no write tool exists; one that is added needs its own refusal) |
 | 0005 | No ChromaDB | lint: `ruff`, TID251 |
 | 0005 | SQLite FTS5 with BM25; exact strings match | `test_search_matches_word_forms_and_exact_error_strings`, `test_the_best_match_comes_first_and_each_document_once`, `test_another_id_or_error_code_is_no_match` |
 | 0006 | A Triage Report does not enter the Knowledge Base unreviewed | `test_a_file_that_cannot_be_reviewed_documentation_is_refused_by_name` |
-| 0007 | The owner writes the answer keys; code scores them | not enforced: no Scenarios exist yet |
+| 0007 | The owner writes the answer keys | not enforced: check who wrote a change to an `answer.toml` |
+| 0007 | Code scores them | `test_score`, `test_a_mistake_in_a_scenario_is_an_error_that_names_the_file` |
 | 0008 | Provider names, fields and query languages stay in that provider's adapter | `test_other_platforms_can_replace_docker_and_prometheus`; lint: `ast-grep`, `adr-0008-providers-stay-in-their-adapter` (catches imports, not a provider's field name written elsewhere) |
 | 0008 | Raw history never reaches the model | `test_a_long_history_does_not_reach_the_model` |
 | 0008 | People set the onset limits, the model cannot | `test_a_service_can_have_its_own_onset_limits`, `test_a_mistake_in_the_onset_limits_is_an_error_not_ignored` |

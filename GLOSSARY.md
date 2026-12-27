@@ -8,6 +8,10 @@ A self-hosted assistant that takes an **Alert**, gathers **Evidence** through sp
 A normalized notification that something is wrong, built from an observability platform's webhook payload or from free text typed by a user.
 _Avoid_: Event, page, notification
 
+**Incident**:
+The failures and **Alerts** in production that share one underlying cause and would be covered by one postmortem ([Google SRE, Being On-Call](https://sre.google/sre-book/being-on-call/)). When and how it strikes cannot be predicted, and no two are alike in detail; its kind can come back, which is why **Runbooks** help. The **Incident Category** says which type it is.
+_Avoid_: Outage (only one possible effect), Fault (injected on purpose in the Sandbox)
+
 **Incident Group**:
 A set of **Alerts** that arrive close together and point at the same service, triaged once as a single problem.
 _Avoid_: Alert storm (that is the situation, not the grouping)
