@@ -232,11 +232,24 @@ def test_a_specialists_own_mistake_is_not_a_failure_of_the_environment(sandbox, 
 def test_phoenix_missing_after_any_run_makes_the_file_untraced(monkeypatch):
     answers = iter([True, False, True])
     monkeypatch.setattr(evaluate, "phoenix_answers", lambda: next(answers))
-    trace = evaluate.Traced(lambda run_id: evaluate.nullcontext())
+    trace = evaluate.Traced(lambda run_id: evaluate.nullcontext(), [])
 
     for run_id in ("1", "2", "3"):
         with trace(run_id):
             pass
+
+    assert trace.lost == ["2"]
+
+
+def test_spans_lost_while_phoenix_restarted_make_the_file_untraced(monkeypatch):
+    monkeypatch.setattr(evaluate, "phoenix_answers", lambda: True)  # it is back before the run ends
+    failed_exports = []
+    trace = evaluate.Traced(lambda run_id: evaluate.nullcontext(), failed_exports)
+
+    for run_id in ("1", "2", "3"):
+        with trace(run_id):
+            if run_id == "2":
+                failed_exports.append("FAILURE")
 
     assert trace.lost == ["2"]
 

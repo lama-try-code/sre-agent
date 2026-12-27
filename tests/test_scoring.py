@@ -68,6 +68,29 @@ def test_score(scenario, case):
     assert s.reason
 
 
+@pytest.mark.parametrize(("cause", "passed", "proven", "expected"), [
+    ("right", True, True, "pass"),
+    ("right", True, False, "evidence_missing"),
+    ("right", False, True, "not_trustworthy"),
+    ("right", False, False, "not_trustworthy"),
+    ("wrong", True, True, "not_trustworthy"),
+    ("wrong", True, False, "not_trustworthy"),
+    ("wrong", False, True, "not_trustworthy"),
+    ("wrong", False, False, "not_trustworthy"),
+    ("none", False, True, "inconclusive"),
+    ("none", False, False, "inconclusive"),
+    ("none", True, True, "not_trustworthy"),
+    ("none", True, False, "not_trustworthy"),
+])
+def test_every_combination_scores_as_the_owner_decided(scenario, cause, passed, proven, expected):
+    service = "worker" if cause == "wrong" else "api"
+    given = gate(service, label="passed" if passed else "suspected, no documentation", evidence_ids=["E1" if proven else "E2"])
+
+    s = score(scenario, report((service, "stopped") if cause != "none" else None, [given], [evidence(), evidence("E2", tool="restart_count")]))
+
+    assert s.result == expected
+
+
 def test_the_reason_names_the_missing_evidence(scenario):
     assert "service_status api stopped" in score(scenario, report(board=[evidence(service="worker")])).reason
 

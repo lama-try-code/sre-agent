@@ -262,10 +262,10 @@ def phoenix_answers() -> bool:
 
 
 class Traced:
-    """Opens a trace per run and remembers the runs after which Phoenix was gone, as their spans may be missing."""
+    """Opens a trace per run and remembers the runs that lost spans, or after which Phoenix was gone."""
 
-    def __init__(self, trace: Callable[[str], AbstractContextManager]) -> None:
-        self.trace = trace
+    def __init__(self, trace: Callable[[str], AbstractContextManager], failed_exports: list[Any]) -> None:
+        self.trace, self.failed_exports = trace, failed_exports
         self.lost: list[str] = []
 
     @contextmanager
@@ -274,17 +274,28 @@ class Traced:
             with self.trace(run_id):
                 yield
         finally:
-            if not phoenix_answers():
+            if self.failed_exports or not phoenix_answers():
                 self.lost.append(run_id)
+            self.failed_exports.clear()
 
 
-def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
+def _phoenix_trace() -> Traced:
     # only in the `eval` dependency group, and not needed with --no-trace
     from openinference.instrumentation.langchain import LangChainInstrumentor
-    from phoenix.otel import register
+    from phoenix.otel import BatchSpanProcessor, HTTPSpanExporter, register
 
+    failed_exports: list[Any] = []
+
+    class Exporter(HTTPSpanExporter):
+        def export(self, spans: Any) -> Any:  # the processor drops spans that could not be sent, and tells nobody
+            result = super().export(spans)
+            if result.name != "SUCCESS":
+                failed_exports.append(result)
+            return result
+
+    provider = register(project_name="sre-agent-eval", endpoint=f"{PHOENIX}/v1/traces", verbose=False)
     # batch: sent in the background, as a Phoenix that is gone would otherwise use up the triage's time limit
-    provider = register(project_name="sre-agent-eval", endpoint=f"{PHOENIX}/v1/traces", batch=True, verbose=False)
+    provider.add_span_processor(BatchSpanProcessor(Exporter(endpoint=f"{PHOENIX}/v1/traces")))  # replaces register()'s own
     LangChainInstrumentor().instrument(tracer_provider=provider)
     tracer = provider.get_tracer("sre-agent-eval")
 
@@ -295,7 +306,7 @@ def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
             yield
         provider.force_flush()
 
-    return trace
+    return Traced(trace, failed_exports)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -323,7 +334,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.no_trace and not phoenix_answers():
         sys.exit(f"error: Phoenix does not answer at {PHOENIX}. Start it (`phoenix serve`), or use `make eval ARGS=--no-trace` "
                  "for results that may not be published.")
-    trace = None if args.no_trace else Traced(_phoenix_trace())
+    trace = None if args.no_trace else _phoenix_trace()
 
     eval_id = started_at.strftime("%Y%m%dT%H%M%SZ")
     OUT.mkdir(parents=True, exist_ok=True)
