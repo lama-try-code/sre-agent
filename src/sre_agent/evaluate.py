@@ -29,6 +29,7 @@ from sre_agent.cli import build_adapters, triage_config
 from sre_agent.infra import HistorySource, StateSource, build_infra_tools
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.model import build_chat_model
+from sre_agent.report import TriageReport
 from sre_agent.scoring import Scenario, load_scenarios, score
 from sre_agent.triage import TriageConfig, triage
 
@@ -73,7 +74,8 @@ class Meter(BaseCallbackHandler):
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
         message = response.generations[0][0].message
         self.usage.append(message.usage_metadata)
-        # ask_* are the Supervisor's calls, counted as steps
+        # ask_* are the Supervisor's calls, counted as steps. shortcut: a tool it calls by mistake is counted here;
+        # model_problems shows it. Tell the agents apart when that happens often.
         self.asked += sum(not c["name"].startswith("ask_") for c in message.tool_calls)
 
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
@@ -101,8 +103,11 @@ def evaluate(scenarios: list[Scenario], *, eval_id: str, runs: int, config: Tria
                 run_id = f"{eval_id}-{scenario.id.replace('/', '-')}-{n}"
                 print(f"{run_id}: waiting until every service has been healthy for {HEALTHY_FOR.seconds} s", flush=True)
                 entry = {"run_id": run_id, "scenario": scenario.id, "incident_category": scenario.pack.incident_category, "report": None}
-                _run(scenario, entry, config, model, adapters, trace)
-                done.append(entry)
+                try:
+                    _run(scenario, entry, config, model, adapters, trace)
+                finally:
+                    if "result" in entry:  # also when Ctrl+C comes during the heal
+                        done.append(entry)
                 print(f"{run_id}: {entry['result']}: {entry['reason']}", flush=True)
     except KeyboardInterrupt:
         return done, True
@@ -129,6 +134,8 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
         state = _status(adapters, scenario.service)
         if state.state == "running" or not state.ended_at or datetime.fromisoformat(state.ended_at) != alert_start:
             raise EnvironmentFailure(f"the Fault did not last: {scenario.service} is {state.state}, last exit {state.ended_at}")
+        if report and (failed := _source_failures(report)):
+            raise EnvironmentFailure(f"a source failed during the triage: {'; '.join(failed)}")
         entry |= asdict(score(scenario, report)) if report else {"result": "inconclusive", "reason": f"the triage crashed: {crash!r}"}
     except EnvironmentFailure as e:
         entry |= {"result": "invalid", "reason": str(e)}
@@ -139,6 +146,12 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
         except EnvironmentFailure as e:
             entry["heal_error"] = str(e)
             print(f"warning: {e}", file=sys.stderr)
+
+
+def _source_failures(report: TriageReport) -> list[str]:
+    """Without its state or history a service cannot be diagnosed, however good the assistant is."""
+    return [p for p in report.model_problems if p.startswith("first look at")] + [
+        f"{e.tool} {e.args.get('service')}: {e.baseline['error']}" for e in report.evidence if e.baseline and "error" in e.baseline]
 
 
 def _inject(scenario: Scenario, entry: dict[str, Any], adapters: dict[str, Any]) -> datetime:
@@ -225,6 +238,23 @@ def phoenix_answers() -> bool:
         return False
 
 
+class Traced:
+    """Opens a trace per run and remembers the runs after which Phoenix was gone, as their spans may be missing."""
+
+    def __init__(self, trace: Callable[[str], AbstractContextManager]) -> None:
+        self.trace = trace
+        self.lost: list[str] = []
+
+    @contextmanager
+    def __call__(self, run_id: str):
+        try:
+            with self.trace(run_id):
+                yield
+        finally:
+            if not phoenix_answers():
+                self.lost.append(run_id)
+
+
 def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
     # only in the `eval` dependency group, and not needed with --no-trace
     from openinference.instrumentation.langchain import LangChainInstrumentor
@@ -268,7 +298,7 @@ def main(argv: list[str] | None = None) -> None:
     if not args.no_trace and not phoenix_answers():
         sys.exit(f"error: Phoenix does not answer at {PHOENIX}. Start it (`phoenix serve`), or use `make eval ARGS=--no-trace` "
                  "for results that may not be published.")
-    trace = nullcontext if args.no_trace else _phoenix_trace()
+    trace = None if args.no_trace else Traced(_phoenix_trace())
 
     eval_id = started_at.strftime("%Y%m%dT%H%M%SZ")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -280,10 +310,9 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"error: {e}")
     adapters["knowledge_base"] = KnowledgeSource(db)
 
-    runs, interrupted = evaluate(scenarios, eval_id=eval_id, runs=args.runs, config=config, model=model, adapters=adapters, trace=trace)
+    runs, interrupted = evaluate(scenarios, eval_id=eval_id, runs=args.runs, config=config, model=model, adapters=adapters, trace=trace or nullcontext)
 
-    # Phoenix may have stopped meanwhile, and then the last traces are missing
-    data = results(eval_id=eval_id, commit=args.commit, dirty=not args.clean, traced=not args.no_trace and phoenix_answers(),
+    data = results(eval_id=eval_id, commit=args.commit, dirty=not args.clean, traced=trace is not None and not trace.lost,
                    interrupted=interrupted, runs_per_scenario=args.runs, model=cfg["model"], config=config,
                    knowledge_base_sha256=knowledge_sha256(db), runs=runs)
     file = OUT / f"{eval_id}.json"

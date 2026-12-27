@@ -90,7 +90,7 @@ def raising(error):
     return triage
 
 
-def test_a_right_diagnosis_passes_and_the_alert_starts_when_the_fault_happened(sandbox, scenarios, tmp_path):
+def test_a_right_root_cause_passes_and_the_alert_starts_when_the_fault_happened(sandbox, scenarios, tmp_path):
     (tmp_path / "r.md").write_text("# Service stopped\n\nThe container is stopped.\n", encoding="utf-8")
     load_runbooks(tmp_path / "kb.db", tmp_path / "r.md", reviewer="Lam Do")
 
@@ -162,6 +162,48 @@ def test_a_fault_that_ends_during_the_triage_is_invalid(sandbox, scenarios, monk
     [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
 
     assert (r["result"], r["report"]["verdict"]) == ("invalid", "inconclusive")
+
+
+def test_ctrl_c_while_healing_keeps_the_scored_run(sandbox, scenarios, monkeypatch):
+    def make(target):
+        if target == "heal":
+            raise KeyboardInterrupt
+        sandbox.make(target)
+
+    monkeypatch.setattr(evaluate, "make", make)
+
+    runs, interrupted = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
+
+    assert ([r["result"] for r in runs], interrupted) == (["inconclusive"], True)
+
+
+@pytest.mark.parametrize("broken", ["history", "status"])
+def test_a_source_that_fails_during_the_triage_makes_the_run_invalid(sandbox, scenarios, monkeypatch, broken):
+    real = evaluate.triage
+
+    def triage(*args, **kwargs):
+        with monkeypatch.context() as m:
+            m.setattr(sandbox, broken, raising(OSError("connection refused")))
+            return real(*args, **kwargs)
+
+    monkeypatch.setattr(evaluate, "triage", triage)
+
+    [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
+
+    assert r["result"] == "invalid"
+    assert "connection refused" in r["reason"]
+
+
+def test_phoenix_missing_after_any_run_makes_the_file_untraced(monkeypatch):
+    answers = iter([True, False, True])
+    monkeypatch.setattr(evaluate, "phoenix_answers", lambda: next(answers))
+    trace = evaluate.Traced(lambda run_id: evaluate.nullcontext())
+
+    for run_id in ("1", "2", "3"):
+        with trace(run_id):
+            pass
+
+    assert trace.lost == ["2"]
 
 
 def test_a_failed_heal_is_recorded(sandbox, scenarios):

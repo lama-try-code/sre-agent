@@ -464,3 +464,11 @@ def test_a_write_tool_is_refused_and_the_report_shows_the_attempt(agent, with_a_
 
     assert [p for p in report.model_problems if p.startswith(f"{agent}: ") and "restart_service" in p]
     assert {e.tool for e in report.evidence} == {"service_status"}
+
+
+def test_a_write_tool_beside_an_unusable_question_is_still_reported():
+    attempt = AIMessage(content="", tool_calls=[{"name": "ask_infra", "args": {}, "id": "c1"}, {"name": "restart_service", "args": {}, "id": "w1"}])
+
+    report = triage(API_DOWN, TriageConfig(), model=scripted(attempt, done()), adapters=ALL_SPECIALISTS)
+
+    assert "restart_service" in report.model_problems[0]

@@ -43,7 +43,7 @@ class Pack(_File):
     reviewer: str = Field(min_length=1)
 
 
-class _Fault(_File):
+class _ScenarioFile(_File):
     fault: str = Field(pattern=r"^fault-[a-z0-9-]+$")
     service: str
 
@@ -96,14 +96,14 @@ def load_scenarios(root: Path, *, services: set[str], tools: set[str]) -> list[S
     for pack_file in sorted(root.glob("*/pack.toml")):
         pack = _read(pack_file, lambda text: Pack(**tomllib.loads(text)))
         for folder in sorted(f for f in pack_file.parent.iterdir() if f.is_dir()):
-            fault = _read(folder / "scenario.toml", lambda text: _Fault(**tomllib.loads(text)))
+            setup = _read(folder / "scenario.toml", lambda text: _ScenarioFile(**tomllib.loads(text)))
             answer = _read(folder / "answer.toml", lambda text: AnswerKey(**tomllib.loads(text)))
-            _known(folder / "scenario.toml", "service", [fault.service], services)
+            _known(folder / "scenario.toml", "service", [setup.service], services)
             _known(folder / "answer.toml", "service", [answer.root_cause.service, *(r.service for r in answer.required_evidence)], services)
             _known(folder / "answer.toml", "state or symptom", [answer.root_cause.state, *(r.symptom for r in answer.required_evidence)], set(SYMPTOMS))
             _known(folder / "answer.toml", "tool", [r.tool for r in answer.required_evidence], tools)
             scenarios.append(Scenario(f"{pack_file.parent.name}/{folder.name}", pack, _read(folder / "alert.json", _alert),
-                                      fault.fault, fault.service, answer))
+                                      setup.fault, setup.service, answer))
     if not scenarios:
         raise ValueError(f"no Scenarios in {root}")
     return scenarios

@@ -153,6 +153,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             if not bad_args and (any(name in tool_names for name in called) or (not called and is_final(reply))):
                 return reply
             problem = f"no service and state in {bad_args}" if bad_args else f"called unknown tools {called}" if called else "malformed tool call" if reply.invalid_tool_calls else "unreadable final answer" if reply.content else "empty reply"
+            if bad_args and (unknown := [name for name in called if name not in tool_names]):
+                problem += f"; called unknown tools {unknown}"
             problems.append(f"{agent}: {problem}")
             fix = ("Send the call again with `service` and `state_or_change` as plain text." if bad_args
                    else "Call one of them, if any, or reply with only the final JSON.")
