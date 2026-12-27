@@ -1,5 +1,6 @@
 """The eval harness: Faults, healing, invalid runs and what is recorded. The Sandbox and the model are stand-ins."""
 
+import io
 import json
 import re
 import time
@@ -39,7 +40,7 @@ class Sandbox:
     def make(self, target):
         self.calls.append(target)
         if target in self.fails:
-            raise evaluate.EnvironmentFailure(f"make {target} failed")
+            raise evaluate.EnvironmentFailure(f"make {target} failed: Entering directory 'C:/Users/someone'")
         if target == "heal":
             self.stopped_at = None
         elif self.fault_works:
@@ -283,7 +284,7 @@ def test_a_failed_heal_is_recorded(sandbox, scenarios):
 
     [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
 
-    assert "make heal failed" in r["heal_error"]
+    assert r["heal_error"] == "make heal failed"  # what make printed can hold this PC's paths, and the file may be published
 
 
 @pytest.mark.parametrize("target", ["reset", "down", "up", "eval", "-n", "heal up", "heal; reset", "fault-", "fault-x\n", ""])
@@ -378,6 +379,21 @@ def test_without_phoenix_nothing_is_injected(sandbox, monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="Phoenix"):
         evaluate.main(["--clean", "--commit", "abc"])
     assert sandbox.calls == []
+
+
+def test_a_character_the_output_cannot_show_does_not_lose_the_results(sandbox, monkeypatch, tmp_path):
+    # Windows: output into a pipe or a file is cp1252, and make prints the folder's name, unreadable for Python
+    monkeypatch.chdir(ROOT)
+    for stream in ("stdout", "stderr"):
+        monkeypatch.setattr(evaluate.sys, stream, io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    monkeypatch.setattr(evaluate, "make", raising(evaluate.EnvironmentFailure("make failed: L\ufffdm")))
+    monkeypatch.setattr(evaluate, "build_adapters", lambda sources: {"docker": sandbox})
+    monkeypatch.setattr(evaluate, "OUT", tmp_path / "eval")
+
+    evaluate.main(["--clean", "--commit", "abc", "--no-trace"])
+
+    [file] = (tmp_path / "eval").glob("*.json")
+    assert json.loads(file.read_text(encoding="utf-8"))["counts"] == {"invalid": 3}
 
 
 def test_no_trace_writes_a_file_that_may_not_be_published(sandbox, monkeypatch, tmp_path):

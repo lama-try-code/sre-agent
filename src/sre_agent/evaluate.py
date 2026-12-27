@@ -152,7 +152,7 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
         try:
             make("heal")
         except EnvironmentFailure as e:
-            entry["heal_error"] = str(e)
+            entry["heal_error"] = "make heal failed"  # not its output: that can hold this PC's paths, and the file may be published
             print(f"warning: {e}", file=sys.stderr)
 
 
@@ -318,6 +318,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+
+    for stream in (sys.stdout, sys.stderr):  # a name or message this console cannot show must not end the eval
+        stream.reconfigure(errors="backslashreplace")
 
     cfg = tomllib.loads(Path("sre-agent.toml").read_text(encoding="utf-8"))
     config, model = triage_config(cfg), build_chat_model(cfg["model"])
