@@ -38,6 +38,7 @@ from sre_agent.triage import SOURCE_FAILED, TriageConfig, triage
 OUT = Path("reports/eval")  # gitignored, and inside the repo: a Citation shows the Runbook's path from here
 PHOENIX = "http://127.0.0.1:6006"
 MAKE_TIMEOUT_S = 180
+MIN_RUNS = 3  # per Scenario, ADR-0007
 # A service that fails again within about a minute of its recovery reads "same before the Alert".
 HEALTHY_FOR = timedelta(minutes=2)
 HEALTHY_TIMEOUT_S = 300
@@ -234,7 +235,8 @@ def results(*, eval_id: str, commit: str, dirty: bool, traced: bool, interrupted
     prompts = {name: getattr(config, f"{name}_prompt") for name in ("supervisor", "infra", "knowledge")}
     return {
         "eval_id": eval_id, "commit": commit, "dirty": dirty, "traced": traced, "interrupted": interrupted,
-        "publishable": traced and not dirty and not interrupted,
+        # an invalid run says nothing about the assistant, so with one a Scenario has too few runs that count
+        "publishable": traced and not dirty and not interrupted and runs_per_scenario >= MIN_RUNS and all(r["result"] != "invalid" for r in runs),
         "model": {k: v for k, v in model.items() if k not in ("base_url", "api_key_env")},  # the address may be private
         "prompt_sha256": {name: text and hashlib.sha256(text.encode()).hexdigest() for name, text in prompts.items()},
         "knowledge_base_sha256": knowledge_base_sha256,
@@ -298,7 +300,7 @@ def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="make eval")
-    parser.add_argument("--runs", type=int, default=3, help="runs per Scenario")
+    parser.add_argument("--runs", type=int, default=MIN_RUNS, help=f"runs per Scenario; fewer than {MIN_RUNS} may not be published")
     parser.add_argument("--no-trace", action="store_true", help="run without Phoenix; the results may not be published")
     parser.add_argument("--commit", default="unknown")
     parser.add_argument("--clean", action="store_true", help="the working tree has no changes; without this the results are marked dirty")
@@ -321,10 +323,6 @@ def main(argv: list[str] | None = None) -> None:
     if not args.no_trace and not phoenix_answers():
         sys.exit(f"error: Phoenix does not answer at {PHOENIX}. Start it (`phoenix serve`), or use `make eval ARGS=--no-trace` "
                  "for results that may not be published.")
-    try:
-        model.invoke("Reply with OK.")
-    except Exception as e:  # noqa: BLE001 - each provider has its own errors
-        sys.exit(f"error: the model {cfg['model']['model']} does not answer: {e!r}")
     trace = None if args.no_trace else Traced(_phoenix_trace())
 
     eval_id = started_at.strftime("%Y%m%dT%H%M%SZ")
