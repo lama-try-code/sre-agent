@@ -9,6 +9,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.request
@@ -26,12 +27,13 @@ from langchain_core.messages import ToolMessage
 
 from sre_agent.alert import alerts_from_alertmanager
 from sre_agent.cli import build_adapters, triage_config
-from sre_agent.infra import HistorySource, StateSource, build_infra_tools
+from sre_agent.infra import HistorySource, StateSource, build_infra_tools, onset_limits
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.model import build_chat_model
+from sre_agent.onset import History
 from sre_agent.report import TriageReport
 from sre_agent.scoring import Scenario, load_scenarios, score
-from sre_agent.triage import TriageConfig, triage
+from sre_agent.triage import SOURCE_FAILED, TriageConfig, triage
 
 OUT = Path("reports/eval")  # gitignored, and inside the repo: a Citation shows the Runbook's path from here
 PHOENIX = "http://127.0.0.1:6006"
@@ -51,13 +53,16 @@ class EnvironmentFailure(Exception):
 def make(target: str) -> None:
     if not re.fullmatch(r"heal|fault-[a-z0-9-]+", target):
         raise ValueError(f"only `heal` and `fault-*` may be run, not {target!r}")
-    try:
-        out = subprocess.run(["make", "-f", "Makefile", target], capture_output=True, encoding="utf-8", errors="replace",
-                             check=False, timeout=MAKE_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise EnvironmentFailure(f"make {target}: {e}") from e
-    if out.returncode != 0:
-        raise EnvironmentFailure(f"make {target} failed: {out.stderr.strip()}")
+    # a file, not a pipe: after a time-out Python would wait for the pipe until make's children end too
+    # shortcut: those children are left running; end the whole process tree if a stuck docker compose ever blocks a heal
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as output:
+        try:
+            out = subprocess.run(["make", "-f", "Makefile", target], stdout=output, stderr=output, check=False, timeout=MAKE_TIMEOUT_S)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise EnvironmentFailure(f"make {target}: {e}") from e
+        if out.returncode != 0:
+            output.seek(0)
+            raise EnvironmentFailure(f"make {target} failed: {output.read().strip()}")
 
 
 class Meter(BaseCallbackHandler):
@@ -120,6 +125,7 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
     try:
         _wait_until_healthy(adapters)
         alert_start = _inject(scenario, entry, adapters)
+        entry["restarts_before_fault"] = _restarts_before(alert_start, scenario.service, config, adapters)
         payload = scenario.alert | {"alerts": [a | {"startsAt": alert_start.isoformat()} for a in scenario.alert["alerts"]]}
         meter, crash = Meter(), None
         model.callbacks = [meter]
@@ -150,7 +156,7 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
 
 def _source_failures(report: TriageReport) -> list[str]:
     """Without its state or history a service cannot be diagnosed, however good the assistant is."""
-    return [p for p in report.model_problems if p.startswith("first look at")] + [
+    return [p for p in report.model_problems if p.startswith(SOURCE_FAILED)] + [
         f"{e.tool} {e.args.get('service')}: {e.baseline['error']}" for e in report.evidence if e.baseline and "error" in e.baseline]
 
 
@@ -187,14 +193,28 @@ def _unhealthy(adapters: dict[str, Any]) -> list[str]:
     out = []
     for service, source in _by_service(adapters, HistorySource).items():
         state = _status(adapters, service)
-        try:
-            history, _ = source.history(service, now - HEALTHY_FOR, now)
-        except (ValueError, KeyError, OSError) as e:
-            raise EnvironmentFailure(f"history of {service}: {e}") from e
+        history = _history(source, service, now - HEALTHY_FOR, now)
         covered = history.up and history.up[0][0] <= now - HEALTHY_FOR + timedelta(seconds=30)
         if state.state != "running" or state.health == "unhealthy" or not covered or not all(up for _, up in history.up) or len(history.starts) > 1:
             out.append(service)
     return out
+
+
+def _restarts_before(fault_at: datetime, failed: str, config: TriageConfig, adapters: dict[str, Any]) -> dict[str, float]:
+    """The circumstances of this run. Earlier runs leave restarts behind that the tools count as the same incident; they
+    stay, as no real incident starts from a clean history, but a reader must see that the runs were not alike."""
+    sources = _by_service(adapters, HistorySource)
+    limits = onset_limits(config.onset, set(sources))
+    return {"within_min": limits[failed].same_incident_gap_min} | {
+        service: len(_history(source, service, fault_at - limits[service].lookback, fault_at).restarts(fault_at - limits[failed].gap, fault_at))
+        for service, source in sources.items()}
+
+
+def _history(source: HistorySource, service: str, start: datetime, end: datetime) -> History:
+    try:
+        return source.history(service, start, end)[0]
+    except (ValueError, KeyError, OSError) as e:
+        raise EnvironmentFailure(f"history of {service}: {e}") from e
 
 
 def _status(adapters: dict[str, Any], service: str) -> Any:

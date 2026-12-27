@@ -2,12 +2,13 @@
 
 import json
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fake_model import ask, scripted
+from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
@@ -30,6 +31,7 @@ class Sandbox:
         self.services = {"api": "api", "worker": "worker"}
         self.stopped_at: datetime | None = None
         self.calls: list[str] = []
+        self.restarts: list[datetime] = []
         self.clock_offset = timedelta(seconds=-4)  # seen on the owner's PC: Docker's clock ran behind
         self.fault_works, self.fails, self.healthy = True, set(), True
 
@@ -50,7 +52,8 @@ class Sandbox:
     def history(self, service, start, end):
         samples = [start + timedelta(seconds=5 * i) for i in range(int((end - start).total_seconds() / 5) + 1)]
         down = self.stopped_at if service == "api" else None
-        return History([(t, self.healthy and not (down and t >= down)) for t in samples], [start - timedelta(days=1)]), {}
+        return History([(t, self.healthy and not (down and t >= down)) for t in samples],
+                       [start - timedelta(days=1), *(r for r in self.restarts if service == "api" and start < r <= end)]), {}
 
 
 @pytest.fixture
@@ -109,11 +112,11 @@ def test_a_right_root_cause_passes_and_the_alert_starts_when_the_fault_happened(
 
 @pytest.mark.parametrize("target", ["fault-api-stopped", "triage"])
 def test_ctrl_c_still_heals_and_keeps_the_finished_runs(sandbox, scenarios, monkeypatch, target):
-    done = []
+    ended = []
 
     def second_time(*args):
-        done.append(1)
-        if len(done) == 2:
+        ended.append(1)
+        if len(ended) == 2:
             raise KeyboardInterrupt
 
     real_make, real_triage = evaluate.make, evaluate.triage
@@ -194,6 +197,37 @@ def test_a_source_that_fails_during_the_triage_makes_the_run_invalid(sandbox, sc
     assert "connection refused" in r["reason"]
 
 
+@pytest.mark.parametrize(("broken", "tool"), [("status", "service_status"), ("history", "restart_count")])
+def test_a_source_that_fails_only_for_a_specialist_makes_the_run_invalid(sandbox, scenarios, monkeypatch, broken, tool):
+    real, reads = getattr(sandbox, broken), []
+
+    def triage(*args, **kwargs):
+        def flaky(*read):
+            reads.append(read)
+            if len(reads) > 2:  # the first look reads api and worker
+                raise ValueError("docker inspect timed out after 10s")
+            return real(*read)
+
+        with monkeypatch.context() as m:
+            m.setattr(sandbox, broken, flaky)
+            return real_triage(*args, **kwargs)
+
+    real_triage = evaluate.triage
+    monkeypatch.setattr(evaluate, "triage", triage)
+
+    [r], _ = run(sandbox, scenarios, model=scripted(ask("infra", "api stopped", "c1"), call(tool, service="api"), finding("inconclusive"), done()))
+
+    assert r["result"] == "invalid"
+    assert "timed out after 10s" in r["reason"]
+
+
+def test_a_specialists_own_mistake_is_not_a_failure_of_the_environment(sandbox, scenarios):
+    # seen in 5 of 6 real runs: the model sends its final answer as the arguments of service_status
+    [r], _ = run(sandbox, scenarios, model=scripted(ask("infra", "api stopped", "c1"), call("service_status", verdict="supported"), finding("inconclusive"), done()))
+
+    assert (r["result"], r["tool_calls"]["failed"]) == ("inconclusive", 1)
+
+
 def test_phoenix_missing_after_any_run_makes_the_file_untraced(monkeypatch):
     answers = iter([True, False, True])
     monkeypatch.setattr(evaluate, "phoenix_answers", lambda: next(answers))
@@ -204,6 +238,16 @@ def test_phoenix_missing_after_any_run_makes_the_file_untraced(monkeypatch):
             pass
 
     assert trace.lost == ["2"]
+
+
+def test_each_run_records_what_happened_shortly_before_its_fault(sandbox, scenarios):
+    # an incident never comes on a clean history; the tools read these restarts as part of the same incident
+    now = datetime.now(UTC)
+    sandbox.restarts = [now - timedelta(minutes=m) for m in (40, 10, 5)]
+
+    [r], _ = run(sandbox, scenarios, model=scripted(*[AIMessage(content="")] * 3))
+
+    assert r["restarts_before_fault"] == {"within_min": 15, "api": 2, "worker": 0}
 
 
 def test_a_failed_heal_is_recorded(sandbox, scenarios):
@@ -224,12 +268,23 @@ def test_only_fault_and_heal_targets_can_be_run(monkeypatch, target):
 
 def test_make_runs_without_a_shell_and_reports_a_failure(monkeypatch):
     seen = {}
-    monkeypatch.setattr(evaluate.subprocess, "run", lambda cmd, **kw: seen.update(cmd=cmd, **kw) or SimpleNamespace(returncode=2, stderr="no rule"))
+    monkeypatch.setattr(evaluate.subprocess, "run", lambda cmd, **kw: (seen.update(cmd=cmd, **kw), kw["stderr"].write("no rule"), SimpleNamespace(returncode=2))[2])
 
     with pytest.raises(evaluate.EnvironmentFailure, match="no rule"):
         evaluate.make("fault-api-stopped")
     assert seen["cmd"] == ["make", "-f", "Makefile", "fault-api-stopped"]
     assert not seen.get("shell")
+
+
+def test_a_hanging_make_is_given_up_at_the_limit_even_when_its_child_goes_on(monkeypatch, tmp_path):
+    (tmp_path / "Makefile").write_text('heal:\n\tpython -c "import time; time.sleep(4)"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(evaluate, "MAKE_TIMEOUT_S", 1)
+    started = time.perf_counter()
+
+    with pytest.raises(evaluate.EnvironmentFailure, match="timed out"):
+        evaluate.make("heal")
+    assert time.perf_counter() - started < 3
 
 
 def test_agent_code_does_not_import_the_harness():

@@ -59,6 +59,7 @@ MAX_SPECIALIST_TOOL_ROUNDS = 4
 # Extra tries when an agent's reply can be neither routed nor read. Some servers silently drop a call to a
 # tool that was not offered, so an empty reply is a failure, never "finished".
 MAX_REPLY_RETRIES = 2
+SOURCE_FAILED = "source failed:"  # starts a model_problems entry that is not the assistant's doing
 NO_PRECEDENT = "No Precedent: nothing in the Knowledge Base is relevant enough."
 
 
@@ -254,8 +255,13 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             return f"Error: no tool named {call['name']}."
         try:
             args = t.args_schema.model_validate(call["args"]).model_dump()
+        except ValidationError as e:
+            return f"Error: {e}"  # the model's own mistake; it can call again
+        try:
             result = t.func(**args)
-        except (ValidationError, ValueError, KeyError, OSError) as e:
+        except (ValueError, KeyError, OSError) as e:
+            if specialist == "infra":  # a Knowledge tool also refuses a wrong call this way
+                problems.append(f"{SOURCE_FAILED} {t.name} {args['service']}: {e}")
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
         if isinstance(result, Reading):
             ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
@@ -286,9 +292,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         for service in configured:
             if out_of_time():
                 break
-            result = record_tool_call("infra", toolsets["infra"], {"name": "service_status", "args": {"service": service}}, new, [], raw)
-            if result.startswith("Error:"):
-                problems.append(f"first look at {service}: {result}")
+            record_tool_call("infra", toolsets["infra"], {"name": "service_status", "args": {"service": service}}, new, [], raw)
         return new, raw
 
     def specialists(state: State) -> dict:

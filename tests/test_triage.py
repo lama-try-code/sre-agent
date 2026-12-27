@@ -273,7 +273,7 @@ def test_failed_first_look_is_reported_and_the_triage_goes_on():
 
     assert report.evidence == []
     assert report.stop_reason == "supervisor_done"
-    assert report.model_problems == ["first look at api: Error: docker is not running"]
+    assert report.model_problems == ["source failed: service_status api: docker is not running"]
 
 
 def test_malformed_hypothesis_is_retried_instead_of_crashing():
