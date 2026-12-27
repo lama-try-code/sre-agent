@@ -532,3 +532,15 @@ def test_a_first_crash_after_the_alert_does_not_take_the_time_of_an_earlier_depl
     sources |= {"docker": _container(5, Status="restarting", ExitCode=1, RestartCount=1), "prometheus": fx.prometheus(lambda at: not down <= at < back, [back])}
 
     assert run(sources, ask("infra", "api crashed", "c1"), finding("supported", ["E1"]), done()).evidence[0].symptoms["crashed"] != "new"
+
+
+@pytest.mark.parametrize("triaged_after", [0.4, 1, 3, 4.4])
+def test_the_same_stop_gets_the_same_verdict_whenever_it_is_triaged(sources, triaged_after):
+    # stopped for three minutes, healthy for three, stopped again; seen in a trace on the Sandbox
+    stopped, healed, stopped_again = _minutes(-6 - triaged_after, -3 - triaged_after, -triaged_after)
+    sources |= {"docker": _container(-triaged_after, **STOPPED),
+                "prometheus": fx.prometheus(lambda at: at < stopped or healed <= at < stopped_again, [healed])}
+
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api stopped"

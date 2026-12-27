@@ -124,6 +124,5 @@ def find_onset(history: History | None, alert_start: datetime, latest: datetime,
 
 
 def baseline_at(alert_start: datetime, began: datetime | None) -> datetime:
-    """The Alert may have fired, or been typed, long after the failure began."""
-    usual = alert_start - BASELINE_BEFORE
-    return began - BASELINE_BEFORE if began and began <= usual else usual
+    """Just before the failure, whenever the Alert fired: an instant tied to the Alert can fall in an earlier failure."""
+    return began - ONSET_SLACK if began else alert_start - BASELINE_BEFORE

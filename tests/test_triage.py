@@ -141,7 +141,8 @@ def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(
     assert (first.id, first.tool, first.data["state"]) == ("E1", "service_status", "stopped")  # read before the first turn
     assert (status.id, status.specialist, status.tool) == ("E2", "infra", "service_status")
     assert status.args == {"service": "api"}
-    assert status.baseline_at == restarts.baseline_at == start - timedelta(minutes=5)
+    for reading in (status, restarts):
+        assert reading.baseline_at == reading.began_at - timedelta(minutes=1)  # just before the failure
     assert restarts.observed_at == start + timedelta(minutes=1)  # anchored on the Alert, not on this run
     assert restarts.observed_at.isoformat(timespec="seconds") in report.to_markdown()
     assert "Evidence: E2." in report.to_markdown() and '{"service": "api"}' in report.to_markdown()
