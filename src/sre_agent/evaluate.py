@@ -129,13 +129,14 @@ def _run(scenario: Scenario, entry: dict[str, Any], config: TriageConfig, model:
         payload = scenario.alert | {"alerts": [a | {"startsAt": alert_start.isoformat()} for a in scenario.alert["alerts"]]}
         meter, crash = Meter(), None
         model.callbacks = [meter]
-        started = time.perf_counter()
-        try:
-            with trace(entry["run_id"]):
+        with trace(entry["run_id"]):  # sends the trace when it ends, which is not triage time
+            started = time.perf_counter()
+            try:
                 report = triage(alerts_from_alertmanager(payload), config, model=model, adapters=adapters)
-        except Exception as e:  # noqa: BLE001 - a crash is a result of the assistant too, and must not end the other runs
-            report, crash = None, e
-        entry |= {"triage_duration_s": round(time.perf_counter() - started, 1), "tool_calls": meter.tool_calls(), "tokens": meter.tokens(),
+            except Exception as e:  # noqa: BLE001 - a crash is a result of the assistant too, and must not end the other runs
+                report, crash = None, e
+            duration = time.perf_counter() - started
+        entry |= {"triage_duration_s": round(duration, 1), "tool_calls": meter.tool_calls(), "tokens": meter.tokens(),
                   "steps": len(report.findings) if report else None, "report": report and report.model_dump(mode="json")}
         state = _status(adapters, scenario.service)
         if state.state == "running" or not state.ended_at or datetime.fromisoformat(state.ended_at) != alert_start:
@@ -280,7 +281,8 @@ def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
     from openinference.instrumentation.langchain import LangChainInstrumentor
     from phoenix.otel import register
 
-    provider = register(project_name="sre-agent-eval", endpoint=f"{PHOENIX}/v1/traces", batch=False, verbose=False)
+    # batch: sent in the background, as a Phoenix that is gone would otherwise use up the triage's time limit
+    provider = register(project_name="sre-agent-eval", endpoint=f"{PHOENIX}/v1/traces", batch=True, verbose=False)
     LangChainInstrumentor().instrument(tracer_provider=provider)
     tracer = provider.get_tracer("sre-agent-eval")
 
@@ -289,6 +291,7 @@ def _phoenix_trace() -> Callable[[str], AbstractContextManager]:
         with tracer.start_as_current_span(run_id) as span:
             span.set_attribute("openinference.span.kind", "AGENT")
             yield
+        provider.force_flush()
 
     return trace
 
@@ -318,6 +321,10 @@ def main(argv: list[str] | None = None) -> None:
     if not args.no_trace and not phoenix_answers():
         sys.exit(f"error: Phoenix does not answer at {PHOENIX}. Start it (`phoenix serve`), or use `make eval ARGS=--no-trace` "
                  "for results that may not be published.")
+    try:
+        model.invoke("Reply with OK.")
+    except Exception as e:  # noqa: BLE001 - each provider has its own errors
+        sys.exit(f"error: the model {cfg['model']['model']} does not answer: {e!r}")
     trace = None if args.no_trace else Traced(_phoenix_trace())
 
     eval_id = started_at.strftime("%Y%m%dT%H%M%SZ")

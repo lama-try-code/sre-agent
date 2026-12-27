@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,6 +241,20 @@ def test_phoenix_missing_after_any_run_makes_the_file_untraced(monkeypatch):
     assert trace.lost == ["2"]
 
 
+def test_sending_the_trace_does_not_count_as_triage_time(sandbox, scenarios, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(evaluate.time, "perf_counter", lambda: clock[0])
+
+    @contextmanager
+    def slow_trace(run_id):
+        yield
+        clock[0] += 60  # Phoenix is gone and the exporter tries again and again
+
+    [r], _ = run(sandbox, scenarios, trace=slow_trace)
+
+    assert r["triage_duration_s"] == 0
+
+
 def test_each_run_records_what_happened_shortly_before_its_fault(sandbox, scenarios):
     # an incident never comes on a clean history; the tools read these restarts as part of the same incident
     now = datetime.now(UTC)
@@ -351,10 +366,21 @@ def test_without_phoenix_nothing_is_injected(sandbox, monkeypatch, tmp_path):
     assert sandbox.calls == []
 
 
+def test_without_a_model_nothing_is_injected(sandbox, monkeypatch, tmp_path):
+    monkeypatch.setattr(evaluate, "phoenix_answers", lambda: True)
+    monkeypatch.setattr(evaluate, "build_adapters", lambda sources: {"docker": sandbox})
+    monkeypatch.setattr(evaluate, "build_chat_model", lambda cfg: SimpleNamespace(invoke=raising(ConnectionError("refused"))))
+    monkeypatch.setattr(evaluate, "OUT", tmp_path / "eval")
+
+    with pytest.raises(SystemExit, match="model .*refused"):
+        evaluate.main(["--clean", "--commit", "abc", "--no-trace"])
+    assert sandbox.calls == []
+
+
 def test_no_trace_writes_a_file_that_may_not_be_published(sandbox, monkeypatch, tmp_path):
     monkeypatch.chdir(ROOT)
     monkeypatch.setattr(evaluate, "build_adapters", lambda sources: {"docker": sandbox})
-    monkeypatch.setattr(evaluate, "build_chat_model", lambda cfg: scripted(*[AIMessage(content="")] * 3))
+    monkeypatch.setattr(evaluate, "build_chat_model", lambda cfg: scripted(*[AIMessage(content="")] * 4))  # the first answers the check at the start
     monkeypatch.setattr(evaluate, "OUT", tmp_path / "eval")
 
     evaluate.main(["--clean", "--commit", "abc", "--no-trace", "--runs", "1"])
