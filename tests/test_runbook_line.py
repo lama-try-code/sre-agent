@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage
 from sre_agent.alert import alert_from_text
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.report import Citation, Evidence, Finding
-from sre_agent.runbook_line import line_problem
+from sre_agent.runbook_line import fitting_lines, line_problem
 from sre_agent.triage import TriageConfig, triage
 
 RUNBOOK = (Path(__file__).parent.parent / "sandbox/runbooks/service-unreachable.md").read_text(encoding="utf-8")
@@ -46,6 +46,8 @@ def check(sign, board, quote=SECTION, verdict="supported", claimed=None):
     (FORCED, FORCE_STOPPED), (FORCED, OOM),
     (LOOP, LOOPING), ("2. Restarting. It starts and fails again and again.", LOOPING),
     ("Any other number: the program failed by itself.", CRASHED),
+    # with the line that introduces the list, and what lies between them left out
+    ("Exited. The number in brackets is how the process ended. It narrows the cause but does not prove it:\n- Any other number: the program failed by itself. The log should end with an error.", CRASHED),
     ("A crash ends with a stack trace.", CRASHED),  # free text: no code or state to compare
 ])
 def test_a_line_that_is_there_and_fits_is_accepted(sign, board):
@@ -61,6 +63,8 @@ def test_a_line_that_is_there_and_fits_is_accepted(sign, board):
     ("Exited (137): out of memory", OOM, "not in a section"),  # reworded
     ("No Precedent", STOPPED, "not in a section"),
     ("the", STOPPED, "several lines"),
+    ("Exited (137) the program failed by itself. The log should end with an error.", CRASHED, "not in a section"),  # two halves of two lines
+    ("Exited. The number in brackets is how the process ended. It narrows the cause but does not prove it:", CRASHED, "introduces a list"),
     (None, STOPPED, "missing"), ("", STOPPED, "missing"), ({"line": 1}, STOPPED, "missing"),
 ])
 def test_a_line_that_is_not_there_or_does_not_fit_is_refused(sign, board, reason):
@@ -91,6 +95,37 @@ def test_a_wrong_line_cannot_refute_a_state_the_evidence_shows_but_can_refute_an
     assert "no exit code" in check(FORCED, LOOPING, verdict="refuted")
     assert check(ORDERLY, STOPPED, verdict="refuted") is None
     assert check(FORCED, STOPPED, verdict="refuted", claimed="oom_killed") is None
+
+
+def whole_runbook():
+    parts = RUNBOOK.split("\n## ")
+    return [Citation(id=f"C{i}", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading=part.splitlines()[0], quote=part)
+            for i, part in enumerate(parts, 1)]
+
+
+@pytest.mark.parametrize("sign", [
+    "Owner: Claude, who keeps it up to date.",  # what a small model quoted: it is there and contradicts nothing
+    "someone stopped the container, on purpose or by mistake",  # a list of causes tells none of them apart
+])
+def test_a_line_from_elsewhere_is_refused_when_the_runbook_tells_exit_codes_apart(sign):
+    claim = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change="stopped", verdict="supported",
+                    evidence_ids=["E1"], citation_ids=["C1", "C2"], rationale="")
+
+    assert "tells the causes apart" in line_problem(claim, sign, whole_runbook(), [STOPPED])[0]
+    # another document that sorts nothing by exit code is not held to it
+    assert line_problem(claim, sign, [c for c in whole_runbook() if "Troubleshooting" not in c.heading], [STOPPED])[0] is None
+
+
+@pytest.mark.parametrize(("board", "there", "gone"), [
+    (STOPPED, ["Exited (0)"], ["Exited (137)", "Any other number"]),  # a line that names the code or the state is the one
+    (FORCE_STOPPED, ["Exited (137)"], ["Exited (0)"]),
+    (CRASHED, ["Any other number"], ["Exited (0)", "Exited (137)", "Restarting", "The number in brackets"]),
+    (LOOPING, ["Restarting"], ["Exited (0)", "Exited (137)", "Any other number"]),
+])
+def test_after_a_refusal_the_lines_that_can_fit_are_offered(board, there, gone):
+    offered = "\n".join(fitting_lines("api", whole_runbook(), [board])).replace("`", "")
+
+    assert all(t in offered for t in there) and not any(g in offered for g in gone)
 
 
 def run(tmp_path, *answers):

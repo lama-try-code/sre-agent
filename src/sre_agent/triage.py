@@ -32,7 +32,7 @@ from sre_agent.knowledge import (
     check_knowledge_base,
 )
 from sre_agent.report import Citation, Evidence, Finding, TriageReport, WhyOpen
-from sre_agent.runbook_line import line_problem
+from sre_agent.runbook_line import fitting_lines, line_problem
 from sre_agent.tree import ENDED, UNEXPLAINED, without_root_cause
 
 
@@ -269,7 +269,9 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board)
         if problem and not out_of_time():
             problems.append(f"knowledge: refused the Runbook line: {problem}")
-            retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.")]
+            options = "".join(f"\n{line}" for line in fitting_lines(finding.service, readable, board))
+            offer = f"\n\nLines that do not contradict the Evidence; copy the one that fits, or answer inconclusive if none does:{options}" if options else ""
+            retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.{offer}")]
             ids = {e.id for e in board}
             again = ask_model("knowledge", model, retry, set(), lambda r: read_finding(finding, r, set(), set()) is not None)
             second = again and read_finding(finding, again, ids, {c.id for c in readable})

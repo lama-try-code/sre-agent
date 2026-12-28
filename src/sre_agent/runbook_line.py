@@ -37,13 +37,44 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
     if len({tuple(map(_plain, lines)) for lines in holding.values()}) > 1 or any(lines == [] for lines in holding.values()):
         return "`sign` fits several lines; copy the whole line you rely on", finding.citation_ids
     lines = next(iter(holding.values()))
+    if lines and all(map(_introduces, lines)):
+        return "that line only introduces a list; copy the item under it that fits the Evidence", finding.citation_ids
     entries = [e for e in board if e.args.get("service") == finding.service and "exit_code" in e.data]
     # Documentation about another state is how a wrong Hypothesis is refuted. A state the Evidence shows cannot be.
     if finding.verdict == "supported" or any(e.onset_of(finding) for e in board):
         for line in lines:
             if problem := _contradiction(line, entries[-1] if entries else None):
                 return problem, finding.citation_ids
+        # Any true line contradicts nothing, even "Owner: ...". A document that sorts causes by exit code has the sign there.
+        sources = {c.source for c in readable if c.id in holding}
+        deciding = {c.id for c in readable if c.source in sources and _sorts_by_exit_code(c)}
+        if deciding and not deciding & holding.keys():
+            return "that line is not in the section that tells the causes apart; choose the line there that fits the Evidence", finding.citation_ids
     return None, list(holding)
+
+
+def fitting_lines(service: str, readable: list[Citation], board: list[Evidence]) -> list[str]:
+    """What to choose from after a refusal: the lines listed next to the exit codes, without those the Evidence contradicts;
+    only the ones that name its exit code or its state when there are any. The choice stays the Specialist's."""
+    entry = next((e for e in reversed(board) if e.args.get("service") == service and "exit_code" in e.data), None)
+    listed = [line for c in readable if _sorts_by_exit_code(c) for block in re.split(r"\n\s*\n", c.quote) if _codes(_plain(block))
+              for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)]
+    # one that names a state and is still here names the right one
+    return [line.strip() for line in listed if _codes(_plain(line)) or _states(line) - {"exited"}] or [line.strip() for line in listed]
+
+
+def _codes(text: str) -> set[int]:
+    return {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
+
+
+def _states(line: str) -> set[str]:
+    """Only a state the line is marked with is its sign; the same word in running text can mean anything ("not stopped")."""
+    marked = [_plain(m) for m in re.findall(r"`([^`]+)`|\*\*(.+?)\*\*", line) for m in m if m] + re.findall(rf"\bstate(?: is|:|=)? {_STATE}", _plain(line))
+    return {_STATES[m.group(1)] for mark in marked if (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
+
+
+def _sorts_by_exit_code(section: Citation) -> bool:
+    return len(_codes(_plain(section.quote))) > 1
 
 
 def _plain(text: str) -> str:
@@ -68,14 +99,29 @@ def _quoted(quote: str, sign: str) -> list[str] | None:
     places = [[line for start, end, line in spans if start < m.end() and m.start() < end]
               for m in re.finditer(rf"(?<!\w){re.escape(wanted)}(?!\w)", text)] if wanted else []
     if not places:
-        return None
+        return _whole_lines(quote, wanted)
     return places[0] if all(p == places[0] for p in places) else []
+
+
+def _whole_lines(quote: str, wanted: str) -> list[str] | None:
+    """A list item copied together with the line that introduces its list, without the items between them. Only whole lines
+    count: halves of two lines make a sentence that the document does not say."""
+    rest, used = wanted, []
+    for line in _lines(quote):
+        if (whole := _plain(line).strip(" \"'.,;:")) and whole in rest:
+            rest = rest.replace(whole, " ", 1)
+            used.append(line)
+    return used if used and not re.search(r"\w", rest) else None
+
+
+def _introduces(line: str) -> bool:
+    return _plain(line).endswith(":")
 
 
 def _contradiction(line: str, entry: Evidence | None) -> str | None:
     text = _plain(line)
     data = entry.data if entry else {}
-    codes = {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
+    codes = _codes(text)
     if codes and data.get("exit_code") not in codes:
         shown = "no exit code" if data.get("exit_code") is None else f"exit code {data['exit_code']}"
         return f"that line is about exit code {' or '.join(map(str, sorted(codes)))}, but the Evidence shows {shown}; choose the line that fits the Evidence"
@@ -89,9 +135,7 @@ def _contradiction(line: str, entry: Evidence | None) -> str | None:
     flag = _OOM_FLAG.search(text)
     if flag and (flag.group(1) == "true") != ("oom_killed" in fits):
         return f"that line is about a service {'' if flag.group(1) == 'true' else 'not '}out of memory, which the Evidence does not show; choose the line that fits the Evidence"
-    # Only a state the line is marked with is its sign; the same word in running text can mean anything ("not stopped").
-    marked = [_plain(m) for m in re.findall(r"`([^`]+)`|\*\*(.+?)\*\*", line) for m in m if m] + re.findall(rf"\bstate(?: is|:|=)? {_STATE}", text)
-    named = {_STATES[m.group(1)] for mark in marked if (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
+    named = _states(line)
     if flag:
         named.discard("oom_killed")
     if named and not named & fits:
