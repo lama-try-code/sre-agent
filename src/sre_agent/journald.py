@@ -59,10 +59,16 @@ def docker_events(line: str, container: Container, at: datetime) -> list[LogEven
             return []
         # Docker itself is ending, and first asks every running container to stop (daemon/daemon.go Shutdown). The line
         # follows the exit, which the request came before.
-        exited = _EXITED_AT.fullmatch(said.get("exitStatus", ""))
-        ended_at = datetime.fromisoformat(f"{exited[1]}T{exited[2]}+00:00") if exited else at
-        return [LogEvent(kind="stop_requested", at=min(ended_at, at), detail="Docker was shutting down")]
+        return [LogEvent(kind="stop_requested", at=min(exit_time(line, container) or at, at), detail="Docker was shutting down")]
     return None
+
+
+def exit_time(line: str, container: Container) -> datetime | None:
+    """When this container ended, if this is Docker's line about it. Docker writes one only for an exit it does not restart from."""
+    said = fields(line)
+    if said.get("container") != container.id or not (exited := _EXITED_AT.fullmatch(said.get("exitStatus", ""))):
+        return None
+    return datetime.fromisoformat(f"{exited[1]}T{exited[2]}+00:00")
 
 
 def kernel_events(line: str, container: Container, at: datetime) -> list[LogEvent] | None:

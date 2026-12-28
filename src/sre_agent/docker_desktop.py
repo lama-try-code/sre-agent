@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sre_agent.infra import SOURCE_TIMEOUT_S, LogRead
-from sre_agent.journald import Container, docker_events, fields, identify, kernel_events
+from sre_agent.journald import (
+    Container,
+    docker_events,
+    exit_time,
+    fields,
+    identify,
+    kernel_events,
+)
 from sre_agent.masking import excerpt, mask
 from sre_agent.report import HOST_EVENTS, LogEvent, LogEventKind
 
@@ -22,6 +29,7 @@ OLD_FILES = 9
 _REQUEST = re.compile(r">> (\S+) (\S+)")
 _ACTION = re.compile(r"(?:/v[\d.]+)?/containers/([^/]+)/(stop|restart|kill)")
 _SHORT_ID = re.compile(r"[0-9a-f]{4,64}")
+_JUST_AFTER = timedelta(milliseconds=1)
 _LAG = timedelta(minutes=1)  # how far the newest line may be behind the time asked for
 _SAME_STOP = timedelta(seconds=5)  # between a stop request and the moment Docker's "using the force" line counts from
 
@@ -40,7 +48,11 @@ class DockerDesktopSource:
     def log_events(self, service: str, start: datetime, end: datetime) -> LogRead:
         container = identify(self.inspect, self.services[service])
         deadline = time.monotonic() + SOURCE_TIMEOUT_S
-        found: dict[str, tuple[datetime, list[LogEvent]]] = {}  # by line: a file renamed while this reads is read twice
+        start = max(start, container.created)  # requests by name before that went to an earlier container of this name
+        # by line: a file renamed while this reads is read twice. The key's place in the log orders it, as the clock steps back
+        found: dict[str, tuple[tuple[int, int], list[LogEvent]]] = {}
+        exits: list[tuple[tuple[int, int], datetime]] = []
+        unsure = False
         since: datetime | None = None  # back to here the lines read so far have no gap
         unbroken = True
         newest_request: datetime | None = None
@@ -55,7 +67,7 @@ class DockerDesktopSource:
             first: datetime | None = None
             resumed: datetime | None = None  # the first line after the last break in this file
             broken = False
-            for line in lines:
+            for i, line in enumerate(lines):
                 if time.monotonic() > deadline:
                     raise ValueError(f"reading {self.log.name} timed out after {SOURCE_TIMEOUT_S}s")
                 if line.startswith("--------"):  # written when the VM starts; the end of the run before it can be lost
@@ -73,8 +85,11 @@ class DockerDesktopSource:
                 resumed = resumed or at
                 if component == "apiproxy" and message.startswith(">> "):
                     newest_request = max(newest_request or at, at)
+                if component == "dockerd" and (ended_at := exit_time(message, container)):
+                    exits.append(((-number, i), ended_at))
                 if start <= at <= end and (events := _events(component, message, container, at)) is not None:
-                    found[line] = at, events
+                    found[line] = (-number, i), events
+                    unsure = unsure or not events and component == "apiproxy" and _maybe_names(message, container)
             if first is None:
                 if number < 0:
                     raise ValueError(f"{self.log.name} holds no line in the format of Docker Desktop's log")
@@ -85,11 +100,21 @@ class DockerDesktopSource:
             if first <= start:
                 break
         # inspect is itself a request, so a log that is still written, and still shows requests, has one from just now
-        if newest_request is None or newest_request < end - _LAG:
+        if newest_request is None or newest_request < end - _LAG or unsure:
             since = None
-        events = _without_repeats([e for _, line_events in found.values() for e in line_events if start <= e.at <= end])
+        events = _without_repeats([e for place, line_events in found.values() for event in line_events
+                                   if start <= (e := _in_line_order(event, place, exits)).at <= end])
         return LogRead(events, max(since, container.created) if since else None,
                        [mask(line) for line, _ in sorted(found.items(), key=lambda item: item[1][0])])
+
+
+def _in_line_order(event: LogEvent, place: tuple[int, int], exits: list[tuple[tuple[int, int], datetime]]) -> LogEvent:
+    """The event on the side of each exit where its line is. The VM's clock steps back by a second or two about twice a
+    minute, so a stop request can carry a later time than the exit it caused. Only the time is corrected, never beyond the exit."""
+    following = [ended_at for exit_place, ended_at in exits if exit_place >= place]
+    previous = [ended_at for exit_place, ended_at in exits if exit_place < place]
+    at = min([event.at, *following])
+    return event.model_copy(update={"at": max([at, *(ended_at + _JUST_AFTER for ended_at in previous)])})
 
 
 def _read(path: Path) -> list[str]:
@@ -118,13 +143,15 @@ def _request(message: str, container: Container, at: datetime) -> list[LogEvent]
         return None
     path, _, query = request[2].partition("?")
     action = _ACTION.fullmatch(path)
-    if not action or not _names(urllib.parse.unquote(action[1]), container):
+    if not action:
         return None
+    if not _names(urllib.parse.unquote(action[1]), container):
+        return [] if _maybe_names(message, container) else None
     signal = urllib.parse.parse_qs(query).get("signal", [""])[0].upper().removeprefix("SIG")
     kind: LogEventKind
     if signal in ("KILL", "9") or (action[2] == "kill" and not signal):
         kind = "kill_requested"
-    elif action[2] != "kill" or signal in ("TERM", "15"):  # a restart stops the container the same way first
+    elif action[2] != "kill" or signal in ("TERM", "15", "INT", "2", "QUIT", "3"):  # a restart stops the container the same way first
         kind = "stop_requested"
     else:  # HUP, USR1: a message to the application, not a request to end
         return []
@@ -134,8 +161,15 @@ def _request(message: str, container: Container, at: datetime) -> list[LogEvent]
 def _names(typed: str, container: Container) -> bool:
     """A request holds what the caller typed: the name, the id or the start of the id.
 
-    shortcut: fewer than 4 characters of an id are not recognised, as a container named "db" would then match some ids."""
+    Fewer than 4 characters of an id are not taken for it, as a container named "db" would then match some ids."""
     return typed == container.name or bool(_SHORT_ID.fullmatch(typed) and container.id.startswith(typed))
+
+
+def _maybe_names(message: str, container: Container) -> bool:
+    """A request to end a container known by 1 to 3 characters that this one's id starts with: it may or may not be this one."""
+    request = _REQUEST.fullmatch(message)
+    action = _ACTION.fullmatch(request[2].partition("?")[0]) if request and request[1] == "POST" else None
+    return bool(action and len(action[1]) < 4 and container.id.startswith(action[1]))
 
 
 def _without_repeats(events: list[LogEvent]) -> list[LogEvent]:

@@ -18,6 +18,7 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MAX_LINES = 1000  # the newest; Loki itself refuses more than 5000 by default
 MAX_RESPONSE_BYTES = 32_000_000
 REACH = timedelta(hours=24)  # how far before the start a line is looked for that proves the log reaches back that far
+STILL_ARRIVING = timedelta(minutes=1)
 ONE_ERROR = timedelta(seconds=1)  # error lines closer than this are one error: a crash logs itself and then its traceback
 
 _LABEL_VALUE = re.compile(r"[A-Za-z0-9][\w./-]*", re.ASCII)
@@ -53,7 +54,7 @@ class LokiSource:
     "unknown", and ordinary code in it "error".
     shortcut: levels in words (JSON, key=value or in capitals) and the usual first lines of a crash; an application that
     writes its levels as numbers needs them added here.
-    A service that is down and a log collector that is down are both silent, and this source cannot tell them apart."""
+    A service that is down and a log collector that is down are both silent; only another service's lines tell them apart."""
 
     base_url: str
     services: dict[str, str]
@@ -82,7 +83,10 @@ class LokiSource:
         return LogRead(events, self._complete_since(stream, lines, start, end), raw)
 
     def _complete_since(self, stream: str, errors: list[tuple[datetime, str]], start: datetime, end: datetime) -> datetime | None:
-        """None when Loki has no line of the service at all: a wrong label value looks the same as a service without errors."""
+        """None when Loki has no line of the service at all: a wrong label value looks the same as a service without errors.
+        Also when no service's line arrived just before the end: the log collector may be down. Quiet services look the same."""
+        if not self._lines('{service=~".+"}', end - STILL_ARRIVING, end, 1):
+            return None
         if self._lines(stream, start - REACH, start, 1):
             since = start
         elif first := self._lines(stream, start, end, 1, "forward"):

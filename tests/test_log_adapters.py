@@ -1,6 +1,7 @@
 """The three log adapters (issue #32): real host logs of each way a container ends in, the same neutral events out."""
 
 import json
+import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -206,6 +207,7 @@ def test_text_inside_a_field_does_not_pose_as_an_event(tmp_path):
     (f"{WORKER}/kill?signal=9", ["kill_requested"]),
     (f"{WORKER}/kill?signal=SIGTERM", ["stop_requested"]),
     (f"{WORKER}/kill?signal=15", ["stop_requested"]),
+    (f"{WORKER}/kill?signal=INT", ["stop_requested"]),
     (f"{WORKER}/kill?signal=HUP", []),
     (f"{WORKER}/start", []),
     (f"{WORKER}0/stop", []),  # similarly named containers
@@ -218,6 +220,42 @@ def test_a_request_counts_only_for_the_container_it_names_and_the_signal_it_send
     source = desktop(tmp_path, CONTAINER, [request(at("09:10:00"), f"POST /v1.51/containers/{path}")])
 
     assert kinds(source.log_events("worker", START, END)) == expected
+
+
+def test_a_very_short_id_leaves_open_whether_this_container_was_meant(tmp_path):
+    lines = [EARLIER, request(at("09:10:00"), f"POST /v1.51/containers/{CONTAINER['id'][:3]}/stop")]
+
+    read = desktop(tmp_path, CONTAINER, lines).log_events("worker", START, END)
+
+    assert (read.events, read.complete_since) == ([], None)  # so nothing is ruled out
+
+
+EXIT = "ShouldRestart failed, container will not be restarted"
+
+
+def exited(written: datetime, ended: datetime) -> str:
+    status = f' daemonShuttingDown=false exitStatus="{{0 {ended:%Y-%m-%d %H:%M:%S.%f} +0000 UTC}}" hasBeenManuallyStopped=true'
+    return vm_line(written, dockerd_line(written, EXIT, CONTAINER["id"], status), "dockerd")
+
+
+@pytest.mark.parametrize(("before", "after"), [("09:34:59.401", None), (None, "09:34:57.9")])
+def test_the_order_of_the_lines_counts_when_the_clock_steps_back(tmp_path, before, after):
+    # seen in the Sandbox: the clock of Docker Desktop's VM steps back a second or two about twice a minute, here between a
+    # stop request and the exit it caused, which then seemed to come first
+    ended = at("09:34:58.378")
+    stop = f"POST /v1.51/containers/{WORKER}/stop"
+    lines = [EARLIER, *([request(at(before), stop)] if before else []), exited(at("09:34:58.398"), ended),
+             *([request(at(after), stop)] if after else [])]
+
+    [event] = desktop(tmp_path, CONTAINER, lines).log_events("worker", START, END + 10 * MINUTE).events
+
+    assert (event.at <= ended) == bool(before)
+
+
+def test_requests_to_an_earlier_container_of_the_same_name_are_not_this_ones(tmp_path):
+    lines = [EARLIER, request(at("09:10:00"), f"POST /v1.51/containers/{WORKER}/kill")]
+
+    assert desktop(tmp_path, CONTAINER, lines, created=at("09:12:00")).log_events("worker", START, END).events == []
 
 
 def test_other_containers_of_the_machine_do_not_leak_in(tmp_path):
@@ -411,7 +449,8 @@ def loki_with(*lines: list[str], streams: list | None = None, queries: list | No
     def fetch(params):
         if queries is not None:
             queries.append(params)
-        values = sorted(((int(v[0]), v[1], i) for i, s in enumerate(streams) for v in s["values"]
+        only = re.match(r'\{service="([^"]+)"\}', params["query"])
+        values = sorted(((int(v[0]), v[1], i) for i, s in enumerate(streams) if not only or s["stream"]["service"] == only[1] for v in s["values"]
                          if params["start"] <= int(v[0]) < params["end"]), reverse=params["direction"] == "backward")[:params["limit"]]
         result = [{"stream": s["stream"], "values": own} for i, s in enumerate(streams)
                   if (own := [[str(ns), line] for ns, line, of in values if of == i])]
@@ -421,6 +460,7 @@ def loki_with(*lines: list[str], streams: list | None = None, queries: list | No
 
 
 BEFORE = loki_line(START - MINUTE, '{"level": "info", "msg": "worker started"}')
+STILL = loki_line(END - timedelta(seconds=5), "order queued")
 
 
 def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():
@@ -461,20 +501,29 @@ def test_two_crashes_are_two_errors_and_a_burst_is_one():
 
 def test_loki_says_from_when_its_lines_are_complete(monkeypatch):
     fine = loki_line(at("09:10:00"), "all fine")
-    assert loki_with(BEFORE, fine).log_events("worker", START, END).complete_since == START
-    assert loki_with(fine).log_events("worker", START, END).complete_since == at("09:10:00")
+    assert loki_with(BEFORE, fine, STILL).log_events("worker", START, END).complete_since == START
+    assert loki_with(BEFORE, fine).log_events("worker", START, END).complete_since is None  # the collector may be down
+    assert loki_with(fine, STILL).log_events("worker", START, END).complete_since == at("09:10:00")
     assert loki_with().log_events("worker", START, END).complete_since is None
 
     monkeypatch.setattr(loki, "MAX_LINES", 2)
     errors = [loki_line(at(clock), "ERROR x") for clock in ("09:11:00", "09:12:00", "09:13:00")]
-    assert loki_with(BEFORE, *errors).log_events("worker", START, END).complete_since == at("09:12:00")
+    streams = [{"stream": {"service": s, "job": "sandbox"}, "values": lines} for s, lines in (("worker", [BEFORE, *errors]), ("api", [STILL]))]
+    assert loki_with(streams=streams).log_events("worker", START, END).complete_since == at("09:12:00")
+
+
+def test_a_line_of_any_service_shows_that_logs_still_arrive():
+    streams = [{"stream": {"service": s, "job": "sandbox"}, "values": [line]} for s, line in (("worker", BEFORE), ("api", STILL))]
+
+    assert loki_with(streams=streams).log_events("worker", START, END).complete_since == START
 
 
 def test_every_query_is_for_the_configured_service_only():
     queries = []
     loki_with(BEFORE, queries=queries).log_events("worker", START, END)
 
-    assert all(q["query"].startswith('{service="worker"}') for q in queries)
+    asked = {q["query"].split("}")[0] + "}" for q in queries if q["limit"] != 1 or q["query"].startswith('{service="')}
+    assert asked == {'{service="worker"}'}  # the one other query only asks whether any line still arrives
     for value in ('worker"} or {job="x', "", "a b", "{x}", "wörker"):
         with pytest.raises(ValueError, match="label"):
             LokiSource("http://loki", {"worker": value})
