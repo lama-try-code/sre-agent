@@ -1,0 +1,4 @@
+situation = 6  # half of it; the other half is 6b
+runs = 25
+fault = { target = "fault-worker-stopped", service = "worker" }
+without = "host_logs"

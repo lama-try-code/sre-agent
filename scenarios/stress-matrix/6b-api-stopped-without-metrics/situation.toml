@@ -1,0 +1,4 @@
+situation = 6  # half of it; the other half is 6a
+runs = 25
+fault = { target = "fault-api-stopped", service = "api" }
+without = "history"
