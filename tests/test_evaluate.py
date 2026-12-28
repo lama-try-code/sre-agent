@@ -15,9 +15,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
 from sre_agent import evaluate
-from sre_agent.infra import ServiceState
+from sre_agent.infra import LogRead, ServiceState
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.onset import History
+from sre_agent.report import HOST_EVENTS, LogEvent
 from sre_agent.scoring import load_scenarios
 from sre_agent.triage import TriageConfig
 
@@ -28,6 +29,7 @@ class Sandbox:
     """Containers and their history, driven by the make targets the harness calls."""
 
     specialist = "infra"
+    covers = HOST_EVENTS
 
     def __init__(self):
         self.services = {"api": "api", "worker": "worker"}
@@ -56,6 +58,11 @@ class Sandbox:
         down = self.stopped_at if service == "api" else None
         return History([(t, self.healthy and not (down and t >= down)) for t in samples],
                        [start - timedelta(days=1), *(r for r in self.restarts if service == "api" and start < r <= end)]), {}
+
+    def log_events(self, service, start, end):
+        """The host's log: the Fault asked the api to stop."""
+        stops = [self.stopped_at] if service == "api" and self.stopped_at else []
+        return LogRead([LogEvent(kind="stop_requested", at=at) for at in stops if start <= at <= end], start, {})
 
 
 @pytest.fixture

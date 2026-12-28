@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "critical", "job": "api"}, "annotations": {"summary": "Nothing answers at api:8000", "description": "Requests to api:8000 are not answered."}},
+    {"labels": {"alertname": "ApiDown", "severity": "critical", "job": "api"}, "annotations": {"summary": "api is down", "description": "The api does not respond to its health check."}},
+    {"labels": {"alertname": "OrdersRefused", "severity": "high", "job": "api"}, "annotations": {"summary": "New orders are not accepted", "description": "Since a moment ago the shop cannot send orders to api."}},
+    {"labels": {"alertname": "TargetDown", "severity": "critical", "job": "api"}, "annotations": {"summary": "No metrics from api", "description": "The api target has been down since the last sample."}}
+  ]
+}

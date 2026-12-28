@@ -1,0 +1,3 @@
+situation = 5  # as situation 1, but the Alerts describe it in other ways
+runs = 50
+fault = { target = "fault-api-stopped", service = "api" }

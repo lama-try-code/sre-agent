@@ -3,7 +3,6 @@ name: sre-sandbox
 x-app-env: &app-env
   DATABASE_URL: postgresql://sandbox:sandbox@postgres:5432/sandbox  # local sandbox only, not a secret
   REDIS_URL: redis://redis:6379/0
-  API_URL: http://api:8000
 
 services:
   postgres:
@@ -51,6 +50,16 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics')"]
       interval: 3s
       retries: 20
+
+  # Sends orders on its own, so they keep coming while the worker is down.
+  customer:
+    build: ./app
+    init: true  # passes the stop signal on, or `make down` waits 10 s for it
+    restart: unless-stopped
+    command: ["python", "customer.py"]
+    environment: {API_URL: "http://api:8000"}
+    depends_on:
+      api: {condition: service_healthy}
 
   prometheus:
     image: prom/prometheus:v3.5.0

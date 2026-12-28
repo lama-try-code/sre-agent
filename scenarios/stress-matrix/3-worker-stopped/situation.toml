@@ -1,0 +1,3 @@
+situation = 3  # the Alerts are about the api, where customers notice it
+runs = 50
+fault = { target = "fault-worker-stopped", service = "worker" }

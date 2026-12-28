@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "critical", "job": "api"}, "annotations": {"summary": "api did not answer a probe", "description": "One of the probes to api got no answer."}},
+    {"labels": {"alertname": "HighLatency", "severity": "warning", "job": "api"}, "annotations": {"summary": "api answers slowly", "description": "Some requests to api took longer than one second."}},
+    {"labels": {"alertname": "OrdersDelayed", "severity": "warning", "job": "worker"}, "annotations": {"summary": "Orders take longer than usual", "description": "A customer waited longer than usual for an order."}},
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "critical", "job": "worker"}, "annotations": {"summary": "worker did not answer a probe", "description": "The probe of worker reported no answer."}}
+  ]
+}

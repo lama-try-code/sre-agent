@@ -1,0 +1,5 @@
+situation = 4
+runs = 50
+earlier_fault = { target = "fault-worker-stopped", service = "worker" }
+fault = { target = "fault-api-stopped", service = "api" }
+lookback_min = 5  # the worker has to be down for longer than this, and the harness waits for it

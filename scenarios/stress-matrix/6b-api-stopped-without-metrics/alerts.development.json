@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "critical", "job": "api"}, "annotations": {"summary": "api gives no response", "description": "Clients of api get no response at all."}},
+    {"labels": {"alertname": "ProbeFailed", "severity": "critical", "job": "api"}, "annotations": {"summary": "The outside probe of api fails", "description": "Three probes of api in a row got no answer."}},
+    {"labels": {"alertname": "ApiUnavailable", "severity": "high", "job": "api"}, "annotations": {"summary": "api is not available", "description": "Callers report that api is not available."}},
+    {"labels": {"alertname": "OrderRequestsFail", "severity": "critical", "job": "api"}, "annotations": {"summary": "Order requests fail", "description": "POST /orders fails for all clients."}}
+  ]
+}

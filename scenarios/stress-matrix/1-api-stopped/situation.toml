@@ -1,0 +1,3 @@
+situation = 1
+runs = 50
+fault = { target = "fault-api-stopped", service = "api" }
