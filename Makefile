@@ -1,6 +1,6 @@
 COMPOSE = docker compose -f sandbox/docker-compose.yml
 
-.PHONY: up down reset fault-api-stopped heal eval
+.PHONY: up down reset fault-api-stopped fault-worker-stopped heal eval
 
 up:
 	$(COMPOSE) up -d --build --wait
@@ -15,6 +15,10 @@ reset:
 # Fault: stop the api container from outside the app (no endpoint inside it can do this).
 fault-api-stopped:
 	$(COMPOSE) stop api
+
+# Fault: the same for the worker. It does not react to the stop signal, so Docker ends it by force after 10 s (exit 137).
+fault-worker-stopped:
+	$(COMPOSE) stop worker
 
 heal:
 	$(COMPOSE) up -d --wait
