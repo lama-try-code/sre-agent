@@ -36,6 +36,15 @@ def sources(tmp_path):
             "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
 
 
+@pytest.fixture
+def sources_any_exit(sources, tmp_path):
+    """The same, with a Runbook line that fits however the container ended; the one above is about a clean stop only."""
+    (tmp_path / "ended.md").write_text(
+        "# Service container stopped\n\n## Signs\n\nThe container ended: read the last lines of its log.\n", encoding="utf-8")
+    load_runbooks(tmp_path / "ended.db", tmp_path / "ended.md", reviewer="Lam Do")
+    return sources | {"knowledge_base": KnowledgeSource(tmp_path / "ended.db")}
+
+
 def call(tool):
     name, args = tool
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
@@ -405,8 +414,8 @@ def test_the_baseline_is_from_before_the_symptom_not_only_before_the_alert(sourc
 
 @pytest.mark.parametrize(("state", "hypothesis"), [
     ({"ExitCode": 137, "OOMKilled": True}, "api oom_killed"), ({"ExitCode": 1}, "api crashed"), ({"ExitCode": 1}, "api restarting")])
-def test_a_first_exit_under_a_restart_policy_can_pass(sources, state, hypothesis):
-    sources |= {"docker": _container(-0.5, Status="restarting", RestartCount=1, **state)}
+def test_a_first_exit_under_a_restart_policy_can_pass(sources_any_exit, state, hypothesis):
+    sources = sources_any_exit | {"docker": _container(-0.5, Status="restarting", RestartCount=1, **state)}
 
     assert run(sources, ask("infra", hypothesis, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])).root_cause
 
@@ -526,10 +535,10 @@ def test_a_restart_that_went_well_does_not_take_the_time_of_a_later_stop(sources
 
 
 @pytest.mark.parametrize(("state", "root_cause"), [(STOPPED, "api stopped"), ({"Status": "exited", "ExitCode": 1}, "api crashed")])
-def test_a_failure_soon_after_make_up_is_new(sources, state, root_cause):
+def test_a_failure_soon_after_make_up_is_new(sources_any_exit, state, root_cause):
     # `make down` for ten minutes also stops Prometheus; the start after that is no failure
     down, up_again, failed = _minutes(-22, -12, -1)
-    sources |= {"docker": _container(-1, **state), "prometheus": fx.prometheus(lambda at: at < failed, [up_again], not_recorded=(down, up_again))}
+    sources = sources_any_exit | {"docker": _container(-1, **state), "prometheus": fx.prometheus(lambda at: at < failed, [up_again], not_recorded=(down, up_again))}
 
     report = run(sources, ask("infra", root_cause, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
@@ -555,10 +564,10 @@ def test_the_same_stop_gets_the_same_verdict_whenever_it_is_triaged(sources, tri
     assert report.root_cause == "api stopped"
 
 
-def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sources):
+def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sources_any_exit):
     # as Docker reports it between two crashes: running, exit code back to 0, healthy
     down, up_again = _minutes(-1.4, -1.2, -0.6), _minutes(-1.3, -0.9, -0.1)
-    sources |= {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
+    sources = sources_any_exit | {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
                 "prometheus": fx.prometheus(lambda at: not any(a <= at < b for a, b in zip(down, up_again, strict=True)), up_again)}
 
     report = run(sources, ask("infra", "api restarted", "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))

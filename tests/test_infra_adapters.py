@@ -192,7 +192,8 @@ def failing(exits, down_for: float = 20, recorded: float = 600, restart_count: i
     if alert_start < down[len(at) - 1][1]:
         container["State"] |= {"Status": "restarting", "Restarting": True, "ExitCode": 1}
     history = prometheus(lambda t: not any(a <= t < b for a, b in down), sorted(b for _, b in down), alert_start - timedelta(minutes=recorded))
-    return {"docker": DockerSource({"api": "api"}, inspect=lambda _: [container]), "prometheus": history}
+    source = DockerSource({"api": "api"}, inspect=lambda _: [container])
+    return {"docker": source, "prometheus": history, "logs": log_of(source)}  # the log is what shows that it crashed
 
 
 def every(minutes: float, since: float, until: float = 0) -> list[float]:
