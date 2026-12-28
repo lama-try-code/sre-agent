@@ -30,7 +30,7 @@ See what every container is doing:
 docker compose -f sandbox/docker-compose.yml ps -a
 ```
 
-`Up ... (healthy)` means it answers its own health check now: the Alert is old, or the problem comes and goes. Then ask the `api` from outside:
+`Up ... (healthy)` means it answered its own health check not long ago. Docker says `unhealthy` only after 20 failed checks in a row, at least a minute, so a service that just began to hang still shows `healthy`. Do not stop here: ask the `api` from outside:
 
 ```
 curl -i http://127.0.0.1:8000/healthz
@@ -98,7 +98,7 @@ Compare the times with the moment it exited. Each request shows twice, when it c
 |---|---|---|
 | `POST .../stop`, and none of the lines below | asked to stop, and it did in time | a kill, out of memory |
 | `POST .../stop`, then `failed to exit within 10s of signal 15 - using the force` | asked to stop, too slow, ended by force | out of memory, a direct kill |
-| `POST .../kill` | killed directly | out of memory, a slow stop |
+| `POST .../kill`, alone or with `?signal=SIGKILL` | killed directly | out of memory, a slow stop |
 | `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | the container reached its own memory limit | a stop or kill by a person |
 | `oom-kill:constraint=CONSTRAINT_NONE` | the whole host ran out of memory | the container's own limit |
 | none of these, and the log goes back far enough | not known | nothing |

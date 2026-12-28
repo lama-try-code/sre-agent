@@ -230,8 +230,8 @@ def _by_service(adapters: dict[str, Any], kind: type) -> dict[str, Any]:
     return {name: a for a in adapters.values() if isinstance(a, kind) for name in a.services}
 
 
-class PhoenixGone(EnvironmentFailure):
-    """No run counts without its trace, so going on would only use up the Alerts."""
+class CannotGoOn(EnvironmentFailure):
+    """Going on would only use up the Alerts: Phoenix is gone, so no run counts, or the Sandbox does not get healthy again."""
 
 
 def run_matrix(situations: list[Situation], data: dict[str, Any], save: Callable[[dict[str, Any]], None], *, config: TriageConfig,
@@ -244,7 +244,7 @@ def run_matrix(situations: list[Situation], data: dict[str, Any], save: Callable
                     print(f"{s.id}: given up after {failed} failures of the Sandbox, {len(todo)} runs are missing", flush=True)
                     break
                 _hold(s, todo, data, save, config, model, adapters, trace, short_waits)
-    except PhoenixGone as e:
+    except CannotGoOn as e:
         print(f"stopped: {e}", file=sys.stderr)
         return True
     except KeyboardInterrupt:
@@ -257,7 +257,7 @@ def _counted(data: dict[str, Any], situation_id: str) -> set[int]:
 
 
 def _failures(data: dict[str, Any], situation: int) -> int:
-    return sum(r["situation"] == situation and r["result"] == "invalid" for r in data["runs"])
+    return sum(r["situation"] == situation and r["result"] == "invalid" and not r.get("without_phoenix") for r in data["runs"])
 
 
 def _hold(s: Situation, todo: list[int], data: dict[str, Any], save: Callable[[dict[str, Any]], None], config: TriageConfig,
@@ -284,7 +284,10 @@ def _hold(s: Situation, todo: list[int], data: dict[str, Any], save: Callable[[d
         # what an earlier situation left behind within this time would be read as part of this one
         quiet = HEALTHY_FOR if short_waits and s.fault else _quiet_time(config, adapters)
         print(f"{s.id}: waiting until every service has been healthy for {quiet.seconds} s", flush=True)
-        _wait_until_healthy(adapters, quiet)
+        try:
+            _wait_until_healthy(adapters, quiet)
+        except EnvironmentFailure as e:  # nothing was injected or triaged yet, so this is no failed run
+            raise CannotGoOn(f"{e}. Run `make heal`, then continue") from e
         alert_start, down = _inject_situation(s, injection, config, adapters)
         injection |= {"alert_started_at": alert_start.isoformat(), "readings": (first := _readings(given, alert_start, config))}
         for n in todo:
@@ -296,14 +299,17 @@ def _hold(s: Situation, todo: list[int], data: dict[str, Any], save: Callable[[d
                 raise EnvironmentFailure(f"a source failed during the triage: {'; '.join(failed)}")
             if entry["run_id"] in trace.lost:
                 if not phoenix_answers():
-                    raise PhoenixGone(f"Phoenix does not answer at {PHOENIX}")
+                    entry["without_phoenix"] = True
+                    raise CannotGoOn(f"Phoenix does not answer at {PHOENIX}")
                 raise EnvironmentFailure("its trace did not reach Phoenix completely")
             finish()
     except EnvironmentFailure as e:
+        if isinstance(e, CannotGoOn) and not entry.get("result"):
+            raise
         # what the run would have scored stays visible, so that nobody can lose a bad run by breaking the Sandbox
         entry |= {"result": "invalid", "reason": str(e), "would_have_been": entry.get("result")}
         finish()
-        if isinstance(e, PhoenixGone):
+        if isinstance(e, CannotGoOn):
             raise
     finally:
         print("healing the Sandbox; if this is interrupted, run `make heal`", flush=True)
@@ -432,7 +438,8 @@ def summarize(data: dict[str, Any], situations: list[Situation], *, interrupted:
         "situations": per_situation,
         # #32: at least 270 passes of 300, and none that would mislead
         "criteria": {"passes": passes, "passes_needed": math.ceil(0.9 * needed), "not_trustworthy": untrustworthy,
-                     "met": complete and passes >= math.ceil(0.9 * needed) and untrustworthy == 0},
+                     # the third criterion, no mismatched Citation, is for a person: see NOT_SCORED
+                     "met_apart_from_citations": complete and passes >= math.ceil(0.9 * needed) and untrustworthy == 0},
         "performance": {
             "percentile_method": PERCENTILE_METHOD,
             "triage_s": percentiles(r["triage_duration_s"] for r in counted),
@@ -456,12 +463,12 @@ def save_results(file: Path, data: dict[str, Any]) -> None:
     about 5 MB at the end of 300; one file per run when that takes noticeable time."""
     temporary = file.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    for attempt in range(5):
+    for attempt in range(60):
         try:
             os.replace(temporary, file)
             return
         except PermissionError:  # Windows, while another program has the file open
-            if attempt == 4:
+            if attempt == 59:
                 raise
             time.sleep(1)
 
@@ -655,23 +662,25 @@ def _main_matrix(args: argparse.Namespace, situations: list[Situation], cfg: dic
                  adapters: dict[str, Any], trace: Traced, started_at: datetime) -> None:
     eval_id = args.continued or started_at.strftime("%Y%m%dT%H%M%SZ")
     file, db = OUT / f"matrix-{eval_id}.json", OUT / f"matrix-{eval_id}.db"
+    new_db = db.with_suffix(".new")
     OUT.mkdir(parents=True, exist_ok=True)
     if args.continued and not file.exists():
         sys.exit(f"error: no {file} to continue")
-    db.unlink(missing_ok=True)  # made again, so that it holds the Runbooks of now, and those have to be the same
+    new_db.unlink(missing_ok=True)  # made again, so that it holds the Runbooks of now, and those have to be the same
     matrix = read_matrix(MATRIX)
     try:
-        load_runbooks(db, matrix.runbooks, matrix.reviewer)
+        load_runbooks(new_db, matrix.runbooks, matrix.reviewer)
     except ValueError as e:
         sys.exit(f"error: {e}")
-    adapters = adapters | {"knowledge_base": KnowledgeSource(db)}
-    identity = matrix_identity(commit=args.commit, dirty=not args.clean, model=cfg["model"], config=config, knowledge_base_sha256=knowledge_sha256(db),
+    identity = matrix_identity(commit=args.commit, dirty=not args.clean, model=cfg["model"], config=config, knowledge_base_sha256=knowledge_sha256(new_db),
                                alerts=args.alerts, runs_limit=args.runs, short_waits=args.short_waits)
     data: dict[str, Any] = {"eval_id": eval_id, "identity": identity, "not_scored": NOT_SCORED, "injections": [], "runs": []}
     if args.continued:
         data = json.loads(file.read_text(encoding="utf-8"))
         if changed := [name for name in identity if data["identity"].get(name) != identity[name]]:
             sys.exit(f"error: {eval_id} cannot be continued, these are not the same: {', '.join(changed)}")
+    os.replace(new_db, db)
+    adapters = adapters | {"knowledge_base": KnowledgeSource(db)}
     try:
         # also loads the model, so that the first triage does not measure that. No Alert is used up when it does not answer.
         model.invoke("Reply with OK.")

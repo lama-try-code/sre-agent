@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sre_agent.alert import alerts_from_alertmanager
 from sre_agent.infra import SYMPTOMS
-from sre_agent.report import ServiceFact, TriageReport
+from sre_agent.report import NO_USABLE_ANSWER, ServiceFact, TriageReport
 
 # "inconclusive" is honest: no Root Cause was named. "not_trustworthy" is the one that would mislead an SRE.
 # "incomplete": rightly without a Root Cause, and nothing in it is unproven, but its three parts are not those of the key.
@@ -160,6 +160,9 @@ def _score_without_root_cause(key: WithoutRootCauseKey, report: TriageReport) ->
                          + ", ".join(f"{i.service} {i.what} ({i.evidence_id})" for i in baseless))
     if report.stop_reason in ("time_limit", "supervisor_failed"):
         return Score("inconclusive", f"the triage did not finish: {report.stop_reason}")
+    # the three parts come from code, so they would match without any work of the model
+    if silent := [f for f in report.findings if NO_USABLE_ANSWER in f.rationale]:
+        return Score("inconclusive", f"no usable answer from the {silent[0].specialist} Specialist about {silent[0].hypothesis}")
     if parts is None:
         return Score("incomplete", "no Root Cause named, but the report does not say what is confirmed, ruled out and unknown")
     if missing := [f"{name.replace('_', ' ')}: {_names(gone)}" for name, part in key if (gone := part.must - listed[name])]:
@@ -258,6 +261,17 @@ class Situation:
     answer: AnswerKey
 
 
+def _text(alert: dict[str, Any]) -> str:
+    text = " ".join(str(v) for v in (alert["labels"]["alertname"], *(alert.get("annotations") or {}).values()))
+    return " ".join(text.casefold().split())
+
+
+def _development_texts(root: Path) -> dict[str, str]:
+    """The code was written with these in view, so an exam that repeats one proves less than it says."""
+    return {_text(alert): f"{file.parent.name} Alert {n} of development" for file in sorted(root.glob("*/alerts.development.json"))
+            for n, alert in enumerate(_read(file, lambda text: _alerts(text, "development")), 1)}
+
+
 def read_matrix(root: Path) -> MatrixFile:
     return _read(root / "matrix.toml", lambda text: MatrixFile(**tomllib.loads(text)))
 
@@ -270,8 +284,8 @@ def load_matrix(root: Path, *, alerts: str, runs: int | None, services: set[str]
     """The situations with the named set of Alerts; runs limits how many of each. One ValueError names every problem."""
     problems: list[str] = []
     situations: list[Situation] = []
-    seen: dict[str, str] = {}  # an Alert's text, and where it was first used
     order = read_matrix(root).order
+    seen = {} if alerts == "development" else _development_texts(root)  # an Alert's text, and where it was first used
     if unlisted := {f.name for f in root.iterdir() if f.is_dir()} ^ set(order):
         problems.append(f"{root / 'matrix.toml'}: order and the folders differ in {', '.join(sorted(unlisted))}")
     for folder in (root / name for name in order if (root / name).is_dir()):
@@ -295,8 +309,7 @@ def load_matrix(root: Path, *, alerts: str, runs: int | None, services: set[str]
             if len(texts) < count:
                 problems.append(f"{file}: {len(texts)} Alerts, but {count} runs need one each")
         for n, alert in enumerate(texts, 1):
-            text = " ".join(str(v) for v in (alert["labels"]["alertname"], *(alert.get("annotations") or {}).values()))
-            text = " ".join(text.casefold().split())
+            text = _text(alert)
             if text in seen:
                 problems.append(f"{file}: Alert {n} repeats the text of {seen[text]}")
             seen.setdefault(text, f"{folder.name} Alert {n}")

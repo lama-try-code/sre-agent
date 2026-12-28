@@ -31,7 +31,14 @@ from sre_agent.knowledge import (
     build_knowledge_tools,
     check_knowledge_base,
 )
-from sre_agent.report import Citation, Evidence, Finding, TriageReport, WhyOpen
+from sre_agent.report import (
+    NO_USABLE_ANSWER,
+    Citation,
+    Evidence,
+    Finding,
+    TriageReport,
+    WhyOpen,
+)
 from sre_agent.runbook_line import fitting_lines, line_problem
 from sre_agent.tree import ENDED, UNEXPLAINED, without_root_cause
 
@@ -232,7 +239,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         # its own reads only: a passage read for another Hypothesis says nothing about this one
         citable = {c.id for c in citations if specialist != "knowledge" or any(json.dumps(compact_citations([c])[0]) in r for r in results)}
         finding = (reply and read_finding(asked, reply, set(entries), citable)) or asked.model_copy(
-            update={"rationale": "The Specialist's reply was not a readable Finding."})
+            update={"rationale": NO_USABLE_ANSWER})
         if unknown := cited_ids(reply) - entries.keys() - {c.id for c in citations}:
             problems.append(f"{specialist}: cited ids that are not on the board: {', '.join(sorted(unknown))}")
             if finding.verdict != "inconclusive":

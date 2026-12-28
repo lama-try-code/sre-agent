@@ -39,6 +39,9 @@ def split_words(identifier: str) -> str:
     return re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_+", " ", identifier).strip().lower()
 
 
+NO_USABLE_ANSWER = "The Specialist's reply was not a readable Finding."  # a silent or failed model, which scoring has to see
+
+
 class Finding(BaseModel):
     specialist: str
     hypothesis: str

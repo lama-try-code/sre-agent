@@ -249,6 +249,29 @@ def test_after_three_reruns_a_situation_is_given_up_and_the_others_go_on(world, 
     assert world.calls.count("heal") == 5
 
 
+def test_an_outage_before_a_triage_stops_the_eval_and_uses_up_nothing(world, adapters, triages, monkeypatch):
+    def docker_gone(n):
+        if n == 2:
+            monkeypatch.setattr(States, "status", gone)
+
+    def gone(self, service):
+        raise OSError("Docker does not answer")
+
+    triages.after = docker_gone
+    status = States.status
+    situations = [situation(), situation("5-api", 5)]
+    data, interrupted = start(situations, adapters)
+
+    # the triage it broke is the one failure; no other situation was touched
+    assert ([(r["situation_id"], r["result"]) for r in data["runs"]], interrupted) == ([("1-api", "inconclusive"), ("1-api", "invalid")], True)
+
+    monkeypatch.setattr(States, "status", status)
+    world.make("heal")
+    data, interrupted = start(situations, adapters, data)
+
+    assert ([r["result"] for r in data["runs"]].count("inconclusive"), interrupted) == (6, False)
+
+
 def test_a_crash_of_the_assistant_is_a_miss_and_not_rerun(world, adapters, triages):
     def crash(n):
         raise RuntimeError("boom")
@@ -279,6 +302,14 @@ def test_without_phoenix_the_eval_stops_and_can_be_continued(world, adapters, tr
 
     assert ([r["result"] for r in data["runs"]], interrupted) == (["inconclusive", "invalid"], True)
     assert world.calls[-1] == "heal"
+
+    for _ in range(4):  # Phoenix going away is not a failure of the Sandbox, however often
+        monkeypatch.setattr(evaluate, "phoenix_answers", lambda: False)
+        data, interrupted = start([situation()], adapters, data, trace=evaluate.Traced(lambda run_id: nullcontext(), ["FAILURE"]))
+        assert interrupted
+    monkeypatch.setattr(evaluate, "phoenix_answers", lambda: True)
+    data, interrupted = start([situation()], adapters, data)
+    assert ([r["result"] for r in data["runs"]].count("inconclusive"), interrupted) == (3, False)
 
 
 def test_an_interrupted_eval_goes_on_with_the_missing_runs(world, adapters, triages):
@@ -319,7 +350,7 @@ def test_the_summary_measures_counted_runs_only():
     assert data["performance"]["steps"]["n"] == 9
     assert data["performance"]["errors"] == {"n": 10, "p50": 2, "p95": 2}
     assert data["situations"]["1"] == {"runs_needed": 10, "counted": 10, "counts": {"pass": 9, "inconclusive": 1}, "sandbox_failures": 1, "explain_from_traces": False}
-    assert data["criteria"] == {"passes": 9, "passes_needed": 9, "not_trustworthy": 0, "met": True}
+    assert data["criteria"] == {"passes": 9, "passes_needed": 9, "not_trustworthy": 0, "met_apart_from_citations": True}
     assert data["publishable"]
 
 
@@ -331,8 +362,12 @@ def test_only_a_clean_and_whole_exam_is_publishable(identity):
 def test_one_untrustworthy_conclusion_or_a_missing_run_fails_the_criteria():
     passes = [run_entry("pass")] * 9
 
-    assert not summary([*passes, run_entry("not_trustworthy")], [situation(runs=10)])["criteria"]["met"]
-    assert not summary(passes, [situation(runs=10)])["criteria"]["met"]
+    def met(runs):
+        return summary(runs, [situation(runs=10)])["criteria"]["met_apart_from_citations"]
+
+    assert met([*passes, run_entry("inconclusive")])
+    assert not met([*passes, run_entry("not_trustworthy")])
+    assert not met(passes)
     weak = summary([run_entry("pass")] * 7 + [run_entry("inconclusive")] * 3, [situation(runs=10)])
     assert weak["situations"]["1"]["explain_from_traces"]
 
@@ -377,6 +412,8 @@ def test_an_eval_is_continued_only_with_the_same_code_and_settings(main, triages
     with pytest.raises(SystemExit) as ended:
         main()
     [file] = tmp_path.glob("*.json")
+    [db] = tmp_path.glob("*.db")
+    before = db.stat().st_mtime_ns
     eval_id = file.stem.removeprefix("matrix-")
     assert (ended.value.code, json.loads(file.read_text(encoding="utf-8"))["interrupted"]) == (130, True)
 
@@ -388,6 +425,7 @@ def test_an_eval_is_continued_only_with_the_same_code_and_settings(main, triages
     with pytest.raises(SystemExit, match="not the same: prompt_sha256"):
         main("--continue", eval_id)
     assert len(json.loads(file.read_text(encoding="utf-8"))["runs"]) == 1
+    assert db.stat().st_mtime_ns == before  # a refusal leaves the eval's own Knowledge Base alone
 
 
 def test_a_continued_eval_ends_in_the_same_file(main, triages, tmp_path):

@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 
 from sre_agent.report import (
+    NO_USABLE_ANSWER,
     Citation,
     Confirmed,
     Evidence,
+    Finding,
     GateResult,
     OpenBranch,
     RuledOut,
@@ -72,6 +74,8 @@ CASES = {
     "an open branch the key does not know": (report(parts(unknown=("worker stop_requested", "worker paused"))), "incomplete"),
     "none of the three parts": (report(), "incomplete"),
     "the time ran out": (report(parts(), stop_reason="time_limit"), "inconclusive"),
+    "a Specialist never gave a usable answer": (report(parts(), findings=[Finding(specialist="infra", hypothesis="worker crashed", verdict="inconclusive",
+                                                                                  rationale=NO_USABLE_ANSWER)]), "inconclusive"),
     "the model was silent": (report(parts(), stop_reason="supervisor_failed"), "inconclusive"),
 }
 
@@ -173,6 +177,16 @@ def test_a_mistake_in_the_matrix_is_an_error_that_names_the_file(matrix, file, o
 
     with pytest.raises(ValueError, match=says):
         load_matrix(matrix, alerts="mine", runs=None, **NAMES)
+
+
+def test_the_exam_does_not_repeat_a_development_alert(matrix):
+    for folder in (f for f in matrix.iterdir() if f.is_dir()):
+        mine = json.loads((folder / "alerts.mine.json").read_text(encoding="utf-8"))
+        for name in ("development", "exam"):
+            (folder / f"alerts.{name}.json").write_text(json.dumps(mine | {"set": name}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="alerts.exam.json: Alert 1 repeats the text of .* development"):
+        load_matrix(matrix, alerts="exam", runs=None, **NAMES)
 
 
 def test_every_missing_answer_key_is_named_at_once(matrix):
