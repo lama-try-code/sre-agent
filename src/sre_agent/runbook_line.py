@@ -98,17 +98,22 @@ def _plain(text: str) -> str:
     return " ".join(split_words(text).split())
 
 
+def _words(text: str) -> str:
+    """For finding a copied line: a small model drops a colon or a comma, but every word and number has to be there."""
+    return re.sub(r"[:;,](?=\s|$)", "", _plain(text)).strip(" \"'.")
+
+
 def _lines(quote: str) -> list[str]:
     return [line for line in quote.splitlines() if _plain(line)]
 
 
 def _quoted(quote: str, sign: str) -> list[str] | None:
     """The lines of the section that the sign was copied from; None when it is not there, [] when it fits several places."""
-    wanted = _plain(sign).strip(" \"'.,;:")
+    wanted = _words(sign)
     text, spans = "", []
     for line in _lines(quote):
         start = len(text)
-        text += _plain(line) + " "
+        text += _words(line) + " "
         spans.append((start, len(text) - 1, line))
     places = [[line for start, end, line in spans if start < m.end() and m.start() < end]
               for m in re.finditer(rf"(?<!\w){re.escape(wanted)}(?!\w)", text)] if wanted else []
@@ -122,7 +127,7 @@ def _whole_lines(quote: str, wanted: str) -> list[str] | None:
     count: halves of two lines make a sentence that the document does not say."""
     rest, used = wanted, []
     for line in _lines(quote):
-        if (whole := _plain(line).strip(" \"'.,;:")) and whole in rest:
+        if (whole := _words(line)) and whole in rest:
             rest = rest.replace(whole, " ", 1)
             used.append(line)
     return used if used and not re.search(r"\w", rest) else None

@@ -241,7 +241,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
                 "state": state,
                 "exit_code": s.exit_code,
                 "signal": s.exit_code - 128 if s.exit_code and s.exit_code > 128 else None,
-                "health": s.health,
+                "health": s.health if running else None,  # of a service that is not running it says nothing new
                 "oom_killed": s.oom_killed,
                 "restart_count": s.restart_count,
                 "finished_at": s.ended_at,

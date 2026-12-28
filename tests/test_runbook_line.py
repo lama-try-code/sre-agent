@@ -136,6 +136,17 @@ def test_a_state_after_the_name_of_the_service_is_its_sign_too(sign):
     assert check("**The `api` was not stopped.**", CRASHED, quote="**The `api` was not stopped.**") is None
 
 
+@pytest.mark.parametrize(("sign", "board", "fits"), [
+    ("Exited (137) the process was killed (signal 9). The number does not say by whom. Go through the table below.", FORCE_STOPPED, True),  # as qwen2.5:7b copied it
+    ("Exited (0) the process ended in an orderly way.", STOPPED, True),
+    ("Exited (0) the process was killed (signal 9).", STOPPED, False),  # the words of another line
+    ("Exited (138) the process was killed (signal 9).", FORCE_STOPPED, False),
+])
+def test_a_copied_line_may_miss_a_colon_but_no_word_or_number(sign, board, fits):
+    section = "- `Exited (0)`: the process ended in an orderly way.\n- `Exited (137)`: the process was killed (signal 9). The number does not say by whom. Go through the table below."
+    assert (check(sign, board, section) is None) == fits
+
+
 def test_the_runbooks_table_tells_a_stop_from_a_kill():
     runbook = (Path(__file__).parent.parent / "sandbox/runbooks/service-unreachable.md").read_text(encoding="utf-8")
     section = runbook.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
