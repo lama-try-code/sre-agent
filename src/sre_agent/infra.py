@@ -5,7 +5,7 @@ Deciding what a state means happens here, in tree.py and in onset.py, not in the
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from langchain_core.tools import StructuredTool
@@ -30,7 +30,7 @@ from sre_agent.report import (
 from sre_agent.tree import (
     ENDED,
     KINDS,
-    STOP_GRACE,
+    LOOK_BACK,
     WRITTEN_LATE,
     LogAnswer,
     compact_open,
@@ -39,6 +39,7 @@ from sre_agent.tree import (
 )
 
 SOURCE_TIMEOUT_S = 10
+CLOCK_ROUNDING = timedelta(seconds=1)
 # Every state a Root Cause can name. A tool also reports "exited", for a service that ended without proof of why.
 SYMPTOMS = ("stopped", "killed", "crashed", "oom_killed", "restarted", "unhealthy", "paused", "created", "dead", "removing")
 
@@ -194,13 +195,15 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             if has_ended or came_back:
                 answers: list[LogAnswer] = []
                 if ended_at:
-                    answers, raw["logs"], problems = read_logs(service, ended_at - STOP_GRACE, ended_at + WRITTEN_LATE)
+                    answers, raw["logs"], problems = read_logs(service, ended_at - LOOK_BACK, ended_at + WRITTEN_LATE)
                 # which run ended: the platform knows only the last start, the history the ones before
                 starts = [datetime.fromisoformat(s.started_at)] if s.started_at else []
-                run_start = max((t for t in starts + (history.starts if history else []) if ended_at and t < ended_at), default=None)
+                if history and ended_at:  # its start times can read up to a second early, so the new run could pass for the old one
+                    starts += [t for t in history.starts if t < ended_at - CLOCK_ROUNDING]
+                run_start = max((t for t in starts if ended_at and t < ended_at), default=None)
                 # a running service's exit code and out-of-memory flag no longer describe that exit
                 ending = why_ended(ended_at, run_start, None if running else s.exit_code,
-                                   not running and (s.oom_killed or s.state == "oom_killed"), answers)
+                                   not running and (s.oom_killed or s.state == "oom_killed"), answers, running)
                 # not "running": the model takes that for proof that nothing failed
                 state = ending.state if has_ended else "restarting"
             failed = [*([ending.state] if ending else []), *(["restarted"] if came_back else [])]

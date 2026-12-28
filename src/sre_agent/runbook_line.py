@@ -16,6 +16,7 @@ _STATE = rf"({'|'.join(_STATES)})\b"
 # "exit code 0", "Exited (137)", "exit status is 1 or 2"; not "exited 5 minutes ago", "exit code 1 to 127" or "exit code other than 0"
 _EXIT_CODE = re.compile(r"\bexit(?:ed|s)?(?: with)?(?: codes?| status)?(?: is| was| of)?[\s:=(]{1,3}"
                         r"(\d{1,3}(?:(?:,| or| and|,? or) ?\d{1,3})*)\b(?! ?(?:-|to\b|s\b|sec|min|hour|day|times))")
+_ANY_OTHER_CODE = re.compile(r"\b(?:any|every|all) other (?:exit )?(?:number|code|status|value)s?\b")
 _OOM_FLAG = re.compile(r"\boom killed(?: is|:)? ?=? ?(true|false)\b")
 
 
@@ -48,6 +49,9 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
         # Any true line contradicts nothing, even "Owner: ...". A document that sorts causes by exit code has the sign there.
         sources = {c.source for c in readable if c.id in holding}
         deciding = {c.id for c in readable if c.source in sources and _sorts_by_exit_code(c)}
+        code = entries[-1].data["exit_code"] if entries else None
+        if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and any(code in _codes(_plain(c.quote)) for c in readable if c.id in deciding):
+            return f"that line is about any other exit code, but the section has a line for exit code {code}; choose that one", finding.citation_ids
         if deciding and not deciding & holding.keys():
             return "that line is not in the section that tells the causes apart; choose the line there that fits the Evidence", finding.citation_ids
     return None, list(holding)
@@ -58,7 +62,8 @@ def fitting_lines(service: str, readable: list[Citation], board: list[Evidence])
     only the ones that name its exit code or its state when there are any. The choice stays the Specialist's."""
     entry = next((e for e in reversed(board) if e.args.get("service") == service and "exit_code" in e.data), None)
     listed = [line for c in readable if _sorts_by_exit_code(c) for block in re.split(r"\n\s*\n", c.quote) if _codes(_plain(block))
-              for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)]
+              for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)
+              and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and entry.data["exit_code"] in _codes(_plain(c.quote)))]
     # one that names a state and is still here names the right one
     return [line.strip() for line in listed if _codes(_plain(line)) or _states(line) - {"exited"}] or [line.strip() for line in listed]
 

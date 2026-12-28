@@ -120,14 +120,23 @@ def test_a_flag_left_by_a_child_process_does_not_hide_a_stop_that_went_well():
     assert read(state("oom_killed", 0, oom_killed=True), log(event("stop_requested"))).data["state"] == "stopped"
 
 
+@pytest.mark.parametrize(("exit_code", "events", "expected"), [
+    (137, ["kill_requested"], "killed"), (1, ["app_error"], "crashed"), (137, [], "exited"), (137, ["out_of_memory"], "oom_killed")])
+def test_a_flag_that_a_complete_log_contradicts_is_only_a_clue(exit_code, events, expected):
+    # the platform sets it for any process of the service, and it stays until the next start
+    reading = read(state("oom_killed", exit_code, oom_killed=True), log(event("out_of_memory", -600), *map(event, events)))
+
+    assert reading.data["state"] == expected
+    assert "out_of_memory" not in reading.ruled_out
+
+
 @pytest.mark.parametrize("word", ["stopped", "crashed", "killed"])
 def test_an_adapter_that_translates_an_exit_code_proves_nothing(word):
     assert read(state(word, 1)).data["state"] == "exited"
 
 
 @pytest.mark.parametrize(("exit_code", "stale"), [
-    (137, event("stop_requested", -9 * 3600)), (137, event("kill_requested", -60)), (1, event("app_error", -60)),
-    (137, event("out_of_memory", -5)), (137, event("host_out_of_memory", -5)),  # it killed a child, and the service ran on
+    (137, event("stop_requested", -9 * 3600)),
     (137, event("stop_requested", 0.5)), (137, event("kill_requested", 0.5)),  # asked after it was already gone
 ])
 def test_an_event_of_another_time_proves_nothing(exit_code, stale):
@@ -135,6 +144,37 @@ def test_an_event_of_another_time_proves_nothing(exit_code, stale):
 
     assert reading.data["state"] == "exited"
     assert stale.kind in reading.ruled_out
+
+
+@pytest.mark.parametrize(("exit_code", "events", "still_open"), [
+    (0, [event("stop_requested", -360)], "stop_requested"),  # a stop with a long grace period
+    (137, [event("kill_requested", -60)], "kill_requested"),
+    (1, [event("app_error", -60)], "app_error"),
+    (137, [event("out_of_memory", -5)], "out_of_memory"), (137, [event("host_out_of_memory", -5)], "host_out_of_memory"),
+])
+def test_an_event_too_long_before_the_exit_neither_explains_it_nor_is_ruled_out(exit_code, events, still_open):
+    reading = read(state(exit_code=exit_code), log(*events))
+
+    assert reading.data["state"] == "exited"
+    assert still_open not in reading.ruled_out and still_open in {u.what for u in reading.unknown}
+
+
+def test_a_forced_stop_whose_request_is_gone_from_the_log_does_not_rule_the_request_out():
+    assert "stop_requested" not in read(state(exit_code=137), log(event("force_killed"))).ruled_out
+
+
+def test_a_stop_request_it_ignored_does_not_explain_a_later_crash():
+    reading = read(state(exit_code=1), log(event("stop_requested", -240), event("app_error")))
+
+    assert reading.data["state"] == "exited"
+
+
+def test_a_clock_that_rounds_does_not_take_the_new_run_for_the_one_that_ended():
+    # the start time in the history can read up to a second early
+    again = state("running", None, restart_count=1, started_at=(ENDED + timedelta(milliseconds=20)).isoformat())
+    early = Metrics({"worker": ENDED}, starts=(ENDED - timedelta(milliseconds=50),))
+
+    assert read(again, log(event("out_of_memory")), metrics=early).data["ended_as"] == "oom_killed"
 
 
 def test_a_stop_of_the_run_before_does_not_explain_this_exit():
@@ -216,7 +256,6 @@ def test_an_exit_without_a_time_cannot_be_looked_up():
 @pytest.mark.parametrize("name", ["restarting", "running"])
 @pytest.mark.parametrize(("events", "covers", "expected"), [
     (["out_of_memory"], EVERY_EVENT, "oom_killed"), (["app_error"], EVERY_EVENT, "crashed"), (["kill_requested"], EVERY_EVENT, "killed"),
-    (["stop_requested", "app_error"], EVERY_EVENT, "stopped"),  # a restart someone asked for is no crash
     ([], EVERY_EVENT, "exited"), (["app_error"], frozenset({"app_error"}), "exited"),
 ])
 def test_a_service_the_platform_started_again_is_only_called_crashed_when_proven(name, events, covers, expected):
@@ -225,6 +264,15 @@ def test_a_service_the_platform_started_again_is_only_called_crashed_when_proven
     assert reading.data["state"] == "restarting"
     assert reading.data["ended_as"] == expected
     assert list(reading.symptoms) == [expected, "restarted"]
+
+
+@pytest.mark.parametrize("events", [["stop_requested"], ["stop_requested", "app_error"], ["stop_requested", "force_killed"]])
+def test_a_requested_restart_does_not_explain_an_exit_after_which_the_platform_started_it_again(events):
+    # the run that ended can be a later one, too short for the history to have seen it
+    reading = read(state("running", None, restart_count=1), log(*map(event, events)))
+
+    assert reading.data["ended_as"] == "exited"
+    assert reading.unknown and not {*events} & {*reading.ruled_out}
 
 
 def test_a_healthy_service_with_old_restarts_is_running_and_its_log_is_not_needed():

@@ -116,6 +116,24 @@ def test_a_line_from_elsewhere_is_refused_when_the_runbook_tells_exit_codes_apar
     assert line_problem(claim, sign, [c for c in whole_runbook() if "Troubleshooting" not in c.heading], [STOPPED])[0] is None
 
 
+def test_any_other_number_is_not_a_number_the_section_names():
+    other = "Any other number: the program failed by itself."
+
+    assert "exit code 0" in check(other, STOPPED)
+    assert "exit code 137" in check(other, FORCE_STOPPED)
+
+
+def test_the_drafts_table_tells_a_stop_from_a_kill():
+    draft = (Path(__file__).parent.parent / "sandbox/runbook-drafts/service-unreachable.md").read_text(encoding="utf-8")
+    section = draft.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
+    rows = {name: next(line for line in section.splitlines() if start in line) for name, start in (
+        ("stop", "none of the lines below"), ("kill", "**killed** directly"), ("memory", "CONSTRAINT_MEMCG`"))}
+
+    assert check(rows["stop"], STOPPED, section) is None
+    assert check(rows["kill"], STOPPED, section) and check(rows["memory"], STOPPED, section)
+    assert check(rows["memory"], OOM, section) is None and check(rows["stop"], OOM, section)
+
+
 @pytest.mark.parametrize(("board", "there", "gone"), [
     (STOPPED, ["Exited (0)"], ["Exited (137)", "Any other number"]),  # a line that names the code or the state is the one
     (FORCE_STOPPED, ["Exited (137)"], ["Exited (0)"]),

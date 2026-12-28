@@ -25,8 +25,11 @@ from sre_agent.report import (
 # often 10 or 30 seconds, sometimes minutes. A kill ends it at once. The kernel may have killed only a child process, so
 # running out of memory explains an exit only right at it.
 STOP_GRACE = timedelta(minutes=5)
+USUAL_STOP = timedelta(seconds=30)
 JUST_BEFORE = timedelta(seconds=10)
 AT_THE_EXIT = timedelta(seconds=2)
+# How far back an event is looked for that is too old to explain the exit, but keeps its branch open.
+LOOK_BACK = timedelta(hours=1)
 # A log can write down a kill a moment after the exit. A request that came after the exit did not cause it.
 WRITTEN_LATE = timedelta(seconds=1)
 REQUESTS = ("stop_requested", "kill_requested")
@@ -66,9 +69,11 @@ def branches(exit_code: int | None) -> list[LogEventKind]:
     return [*REQUESTS, *(["app_error"] if exit_code else [])]
 
 
-def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: int | None, oom_flag: bool, answers: list[LogAnswer]) -> Ending:
+def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: int | None, oom_flag: bool, answers: list[LogAnswer],
+              running_again: bool = False) -> Ending:
     """exit_code is None when the platform no longer says, as after a restart. oom_flag is the platform's own word that
-    this exit was out of memory. run_start: what happened before it belongs to an earlier exit."""
+    a process of this run was out of memory, not always the main one. run_start: what happened before it belongs to an earlier
+    exit. running_again: the platform started it by itself, so the run that ended can be too short for run_start to know it."""
     possible = branches(exit_code)
     if ended_at is None:  # no instant to look around
         return Ending("oom_killed" if oom_flag else "exited", {}, [], {} if oom_flag else dict.fromkeys(possible, "not checked"))
@@ -78,20 +83,39 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
         return max(start, run_start) if run_start else start
 
     seen: dict[LogEventKind, datetime] = {}
+    open_anyway: set[LogEventKind] = set()
     for e in sorted((e for a in answers for e in a.events), key=lambda e: e.at):
         if since(e.kind) <= e.at <= ended_at + (timedelta() if e.kind in REQUESTS else WRITTEN_LATE):
             seen[e.kind] = e.at
-    ruled_out = [k for k in possible if k not in seen and any(
-        k in a.covers and a.complete_since and a.complete_since <= since(k) for a in answers if not a.why)]
+        elif e.at < since(e.kind) and not (run_start and e.at < run_start):
+            open_anyway.add(e.kind)
+
+    def absent(kind: LogEventKind) -> bool:
+        return kind not in seen and any(
+            kind in a.covers and a.complete_since and a.complete_since <= since(kind) for a in answers if not a.why)
+
+    # a complete log without it at the exit, and something else that fits better: it was another process of the service
+    if oom_flag and absent("out_of_memory") and (seen or "out_of_memory" in open_anyway or exit_code != SIGKILL_CODE):
+        oom_flag = False
+        open_anyway.add("out_of_memory")
+    ruled_out = [k for k in possible if absent(k) and k not in open_anyway]
+    if running_again:  # a restart someone asked for came before this run
+        by_request = "kill_requested" in seen and ended_at - seen["kill_requested"] <= AT_THE_EXIT and "stop_requested" not in seen
+        stopped = False
+    else:
+        by_request = "kill_requested" in seen
+        stopped = "stop_requested" in seen
+        if "app_error" in seen and exit_code not in (0, 143) and ended_at - seen.get("stop_requested", ended_at) > USUAL_STOP:
+            stopped = False  # it may have ignored the request and failed later
 
     state = "exited"
-    if "force_killed" in seen or ("stop_requested" in seen and exit_code not in (None, SIGKILL_CODE)):
+    if ("force_killed" in seen and not running_again) or (stopped and exit_code not in (None, SIGKILL_CODE)):
         state = "stopped"  # whatever else went wrong meanwhile, it ended because it was asked to
     elif oom_flag or "out_of_memory" in seen or "host_out_of_memory" in seen:
         state = "oom_killed"  # also after a stop request: the kernel was faster
-    elif "kill_requested" in seen:
+    elif by_request:
         state = "killed"
-    elif "stop_requested" in seen:
+    elif stopped:
         state = "stopped"
     # An application also logs errors while it works, so one proves a crash only when nothing else can have ended it.
     # shortcut: after a restart the code is unknown, so an application that logs an error and then ends with 0 reads as crashed.

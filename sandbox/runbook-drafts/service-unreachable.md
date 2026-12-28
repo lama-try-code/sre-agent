@@ -96,11 +96,11 @@ Compare the times with the moment it exited. Each request shows twice, when it c
 
 | Line in the log | What it shows | What it rules out |
 |---|---|---|
-| `POST .../stop`, and none of the lines below | asked to stop, and it did in time | a kill, out of memory |
-| `POST .../stop`, then `failed to exit within 10s of signal 15 - using the force` | asked to stop, too slow, ended by force | out of memory, a direct kill |
-| `POST .../kill`, alone or with `?signal=SIGKILL` | killed directly | out of memory, a slow stop |
-| `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | the container reached its own memory limit | a stop or kill by a person |
-| `oom-kill:constraint=CONSTRAINT_NONE` | the whole host ran out of memory | the container's own limit |
+| `POST .../stop`, and none of the lines below | **stopped**: it was asked to, and did in time | a kill, out of memory |
+| `POST .../stop`, then `failed to exit within 10s of signal 15 - using the force` | **stopped** by force: it was asked to, but was too slow | out of memory, a direct kill |
+| `POST .../kill`, alone or with `?signal=SIGKILL` | **killed** directly | out of memory, a slow stop |
+| `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | **out of memory**: the container reached its own limit | a stop or kill by a person |
+| `oom-kill:constraint=CONSTRAINT_NONE` | **out of memory**: the whole host | the container's own limit |
 | none of these, and the log goes back far enough | not known | nothing |
 
 These logs show the request, not the person. Ask who sent it. In the last case, write down what you checked and escalate; do not pick the likeliest cause.
