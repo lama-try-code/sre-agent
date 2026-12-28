@@ -1,0 +1,111 @@
+{
+ "container": {
+  "name": "sre-sandbox-worker-1",
+  "id": "bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd"
+ },
+ "state": {
+  "Status": "exited",
+  "ExitCode": 137,
+  "OOMKilled": true,
+  "RestartCount": 0,
+  "StartedAt": "2026-12-28T09:24:22.708800916Z",
+  "FinishedAt": "2026-12-28T09:24:22.958409437Z"
+ },
+ "docker_desktop_log": [
+  "time=\"2026-12-28T09:24:22.696371311Z\" level=info msg=\">> POST /v1.51/containers/sre-sandbox-worker-1/start\" component=apiproxy",
+  "time=\"2026-12-28T09:24:22.859511441Z\" level=info msg=\"<< POST /v1.51/containers/sre-sandbox-worker-1/start (163.141888ms)\" component=apiproxy",
+  "time=\"2026-12-28T09:24:22.953547679Z\" level=info msg=\"python invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.953864781Z\" level=info msg=oom_kill_process.cold+0xb/0x10 component=kmsg",
+  "time=\"2026-12-28T09:24:22.953915600Z\" level=info msg=out_of_memory+0x1f7/0x2a0 component=kmsg",
+  "time=\"2026-12-28T09:24:22.953930206Z\" level=info msg=mem_cgroup_out_of_memory+0x13a/0x150 component=kmsg",
+  "time=\"2026-12-28T09:24:22.954394205Z\" level=info msg=\"memory: usage 18432kB, limit 18432kB, failcnt 0\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954419253Z\" level=info msg=\"memory+swap: usage 18432kB, limit 18432kB, failcnt 44\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954450114Z\" level=info msg=\"Memory cgroup stats for /docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd:\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954591933Z\" level=info msg=\"Tasks state (memory values in pages):\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954619854Z\" level=info msg=\"[  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954684985Z\" level=info msg=\"oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,mems_allowed=0,oom_memcg=/docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,task_memcg=/docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,task=python,pid=6885,uid=0\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.954720243Z\" level=info msg=\"Memory cgroup out of memory: Killed process 6885 (python) total-vm:63740kB, anon-rss:17348kB, file-rss:14796kB, shmem-rss:0kB, UID:0 pgtables:180kB oom_score_adj:0\" component=kmsg",
+  "time=\"2026-12-28T09:24:22.967191247Z\" level=info msg=\"time=\\\"2026-12-28T09:24:22.967112210Z\\\" level=info msg=\\\"shim disconnected\\\" id=bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:24:22.967226102Z\" level=info msg=\"time=\\\"2026-12-28T09:24:22.967145593Z\\\" level=warning msg=\\\"cleaning up after shim disconnected\\\" id=bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:24:22.967273734Z\" level=info msg=\"time=\\\"2026-12-28T09:24:22.967224960Z\\\" level=info msg=\\\"ignoring event\\\" container=bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd module=libcontainerd namespace=moby topic=/tasks/delete type=\\\"*events.TaskDelete\\\"\" component=dockerd"
+ ],
+ "kernel_journal": [
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953519",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "4",
+   "MESSAGE": "python invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953654",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "4",
+   "MESSAGE": " oom_kill_process.cold+0xb/0x10"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953668",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "4",
+   "MESSAGE": " out_of_memory+0x1f7/0x2a0"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953677",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "4",
+   "MESSAGE": " mem_cgroup_out_of_memory+0x13a/0x150"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953824",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "memory: usage 18432kB, limit 18432kB, failcnt 0"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953832",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "memory+swap: usage 18432kB, limit 18432kB, failcnt 44"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953851",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "Memory cgroup stats for /docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd:"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953914",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "Tasks state (memory values in pages):"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953924",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "[  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953939",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "6",
+   "MESSAGE": "oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,mems_allowed=0,oom_memcg=/docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,task_memcg=/docker/bc26ced61f5750b174e5b47161b47d82f97a14342cbeaf8f20c7c6d89530cbdd,task=python,pid=6885,uid=0"
+  },
+  {
+   "__REALTIME_TIMESTAMP": "1798449862953948",
+   "_TRANSPORT": "kernel",
+   "SYSLOG_IDENTIFIER": "kernel",
+   "PRIORITY": "3",
+   "MESSAGE": "Memory cgroup out of memory: Killed process 6885 (python) total-vm:63740kB, anon-rss:17348kB, file-rss:14796kB, shmem-rss:0kB, UID:0 pgtables:180kB oom_score_adj:0"
+  }
+ ]
+}

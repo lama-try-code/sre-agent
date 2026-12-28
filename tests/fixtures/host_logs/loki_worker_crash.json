@@ -1,0 +1,278 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "streams",
+  "result": [
+   {
+    "stream": {
+     "detected_level": "error",
+     "job": "sandbox",
+     "service": "worker",
+     "service_name": "worker"
+    },
+    "values": [
+     [
+      "1798449929848939340",
+      "    raise ConnectionError(self._error_message(e))"
+     ],
+     [
+      "1798449929848336211",
+      "socket.gaierror: [Errno -5] No address associated with hostname"
+     ],
+     [
+      "1798449929848318970",
+      "    lambda: self._connect(), lambda error: self.disconnect(error)"
+     ],
+     [
+      "1798449929848310462",
+      "        lambda: self._connect(), lambda error: self.disconnect(error)"
+     ],
+     [
+      "1798449929847228344",
+      "{\"ts\": \"2026-12-28T09:25:29+0000\", \"level\": \"error\", \"logger\": \"worker\", \"msg\": \"worker crashed\", \"exc\": \"Traceback (most recent call last):\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/connection.py\\\", line 357, in connect\\n    sock = self.retry.call_with_retry(\\n        lambda: self._connect(), lambda error: self.disconnect(error)\\n    )\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/retry.py\\\", line 62, in call_with_retry\\n    return do()\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/connection.py\\\", line 358, in <lambda>\\n    lambda: self._connect(), lambda error: self.disconnect(error)\\n            ~~~~~~~~~~~~~^^\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/connection.py\\\", line 698, in _connect\\n    for res in socket.getaddrinfo(\\n               ~~~~~~~~~~~~~~~~~~^\\n        self.host, self.port, self.socket_type, socket.SOCK_STREAM\\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\\n    ):\\n    ^\\n  File \\\"/usr/local/lib/python3.13/socket.py\\\", line 983, in getaddrinfo\\n    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):\\n               ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\\nsocket.gaierror: [Errno -5] No address associated with hostname\\n\\nDuring handling of the above exception, another exception occurred:\\n\\nTraceback (most recent call last):\\n  File \\\"/app/worker.py\\\", line 69, in <module>\\n    main()\\n    ~~~~^^\\n  File \\\"/app/worker.py\\\", line 46, in main\\n    popped = queue.blpop([\\\"orders\\\"], timeout=5)  # 5 s idle also paces the traffic\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/commands/core.py\\\", line 2588, in blpop\\n    return self.execute_command(\\\"BLPOP\\\", *keys)\\n           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/client.py\\\", line 559, in execute_command\\n    return self._execute_command(*args, **options)\\n           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/client.py\\\", line 565, in _execute_command\\n    conn = self.connection or pool.get_connection(command_name, **options)\\n                              ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/connection.py\\\", line 1422, in get_connection\\n    connection.connect()\\n    ~~~~~~~~~~~~~~~~~~^^\\n  File \\\"/usr/local/lib/python3.13/site-packages/redis/connection.py\\\", line 363, in connect\\n    raise ConnectionError(self._error_message(e))\\nredis.exceptions.ConnectionError: Error -5 connecting to redis:6379. No address associated with hostname.\"}"
+     ],
+     [
+      "1798449925181544549",
+      "    raise ConnectionError(self._error_message(e))"
+     ]
+    ]
+   },
+   {
+    "stream": {
+     "detected_level": "info",
+     "job": "sandbox",
+     "service": "worker",
+     "service_name": "worker"
+    },
+    "values": [
+     [
+      "1798449930658247079",
+      "{\"ts\": \"2026-12-28T09:25:30+0000\", \"level\": \"info\", \"logger\": \"worker\", \"msg\": \"worker started\"}"
+     ],
+     [
+      "1798449929848333353",
+      "    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):"
+     ],
+     [
+      "1798449929848331834",
+      "  File \"/usr/local/lib/python3.13/socket.py\", line 983, in getaddrinfo"
+     ],
+     [
+      "1798449929848323543",
+      "    for res in socket.getaddrinfo("
+     ],
+     [
+      "1798449925842755496",
+      "{\"ts\": \"2026-12-28T09:25:25+0000\", \"level\": \"info\", \"logger\": \"worker\", \"msg\": \"worker started\"}"
+     ]
+    ]
+   },
+   {
+    "stream": {
+     "detected_level": "unknown",
+     "job": "sandbox",
+     "service": "worker",
+     "service_name": "worker"
+    },
+    "values": [
+     [
+      "1798449929848941685",
+      "redis.exceptions.ConnectionError: Error -5 connecting to redis:6379. No address associated with hostname."
+     ],
+     [
+      "1798449929848937086",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 363, in connect"
+     ],
+     [
+      "1798449929848934932",
+      "    ~~~~~~~~~~~~~~~~~~^^"
+     ],
+     [
+      "1798449929848932612",
+      "    connection.connect()"
+     ],
+     [
+      "1798449929848930237",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 1422, in get_connection"
+     ],
+     [
+      "1798449929848927317",
+      "                              ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449929848925000",
+      "    conn = self.connection or pool.get_connection(command_name, **options)"
+     ],
+     [
+      "1798449929848922543",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/client.py\", line 565, in _execute_command"
+     ],
+     [
+      "1798449929848920246",
+      "           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449929848917890",
+      "    return self._execute_command(*args, **options)"
+     ],
+     [
+      "1798449929848915541",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/client.py\", line 559, in execute_command"
+     ],
+     [
+      "1798449929848913140",
+      "           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449929848902352",
+      "    return self.execute_command(\"BLPOP\", *keys)"
+     ],
+     [
+      "1798449929848899848",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/commands/core.py\", line 2588, in blpop"
+     ],
+     [
+      "1798449929848897272",
+      "    popped = queue.blpop([\"orders\"], timeout=5)  # 5 s idle also paces the traffic"
+     ],
+     [
+      "1798449929848894988",
+      "  File \"/app/worker.py\", line 46, in main"
+     ],
+     [
+      "1798449929848892689",
+      "    ~~~~^^"
+     ],
+     [
+      "1798449929848889706",
+      "    main()"
+     ],
+     [
+      "1798449929848873786",
+      "  File \"/app/worker.py\", line 69, in <module>"
+     ],
+     [
+      "1798449929848341714",
+      "Traceback (most recent call last):"
+     ],
+     [
+      "1798449929848340376",
+      ""
+     ],
+     [
+      "1798449929848338942",
+      "During handling of the above exception, another exception occurred:"
+     ],
+     [
+      "1798449929848337619",
+      ""
+     ],
+     [
+      "1798449929848334805",
+      "               ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449929848330515",
+      "    ^"
+     ],
+     [
+      "1798449929848329104",
+      "    ):"
+     ],
+     [
+      "1798449929848327695",
+      "        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449929848326266",
+      "        self.host, self.port, self.socket_type, socket.SOCK_STREAM"
+     ],
+     [
+      "1798449929848324899",
+      "               ~~~~~~~~~~~~~~~~~~^"
+     ],
+     [
+      "1798449929848321990",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 698, in _connect"
+     ],
+     [
+      "1798449929848320601",
+      "            ~~~~~~~~~~~~~^^"
+     ],
+     [
+      "1798449929848316726",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 358, in <lambda>"
+     ],
+     [
+      "1798449929848315315",
+      "    return do()"
+     ],
+     [
+      "1798449929848313744",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/retry.py\", line 62, in call_with_retry"
+     ],
+     [
+      "1798449929848312311",
+      "    )"
+     ],
+     [
+      "1798449929848306552",
+      "    sock = self.retry.call_with_retry("
+     ],
+     [
+      "1798449929848272709",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 357, in connect"
+     ],
+     [
+      "1798449929847558424",
+      "Traceback (most recent call last):"
+     ],
+     [
+      "1798449925181549011",
+      "redis.exceptions.ConnectionError: Error -5 connecting to redis:6379. No address associated with hostname."
+     ],
+     [
+      "1798449925181539824",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 363, in connect"
+     ],
+     [
+      "1798449925181535573",
+      "    ~~~~~~~~~~~~~~~~~~^^"
+     ],
+     [
+      "1798449925181531103",
+      "    connection.connect()"
+     ],
+     [
+      "1798449925181526386",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/connection.py\", line 1422, in get_connection"
+     ],
+     [
+      "1798449925181521808",
+      "                              ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449925181517216",
+      "    conn = self.connection or pool.get_connection(command_name, **options)"
+     ],
+     [
+      "1798449925181512099",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/client.py\", line 565, in _execute_command"
+     ],
+     [
+      "1798449925181493469",
+      "           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^"
+     ],
+     [
+      "1798449925181489110",
+      "    return self._execute_command(*args, **options)"
+     ],
+     [
+      "1798449925181484366",
+      "  File \"/usr/local/lib/python3.13/site-packages/redis/client.py\", line 559, in execute_command"
+     ]
+    ]
+   }
+  ]
+ }
+}

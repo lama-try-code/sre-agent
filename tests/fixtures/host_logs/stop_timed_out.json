@@ -1,0 +1,24 @@
+{
+ "container": {
+  "name": "sre-sandbox-worker-1",
+  "id": "5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295"
+ },
+ "state": {
+  "Status": "exited",
+  "ExitCode": 137,
+  "OOMKilled": false,
+  "RestartCount": 3,
+  "StartedAt": "2026-12-28T09:22:27.286601466Z",
+  "FinishedAt": "2026-12-28T09:23:11.291244026Z"
+ },
+ "docker_desktop_log": [
+  "time=\"2026-12-28T09:23:01.442868930Z\" level=info msg=\">> POST /v1.51/containers/sre-sandbox-worker-1/stop\" component=apiproxy",
+  "time=\"2026-12-28T09:23:11.274665323Z\" level=info msg=\"time=\\\"2026-12-28T09:23:11.274164656Z\\\" level=info msg=\\\"Container failed to exit within 10s of signal 15 - using the force\\\" container=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 spanID=80d791ad9164b449 traceID=7367859906868d660f8cdab9bd41b9d6\" component=dockerd",
+  "time=\"2026-12-28T09:23:11.298058088Z\" level=info msg=\"time=\\\"2026-12-28T09:23:11.297933889Z\\\" level=info msg=\\\"shim disconnected\\\" id=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:11.298139075Z\" level=info msg=\"time=\\\"2026-12-28T09:23:11.297978712Z\\\" level=warning msg=\\\"cleaning up after shim disconnected\\\" id=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:11.298177591Z\" level=info msg=\"time=\\\"2026-12-28T09:23:11.298090642Z\\\" level=info msg=\\\"ignoring event\\\" container=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 module=libcontainerd namespace=moby topic=/tasks/delete type=\\\"*events.TaskDelete\\\"\" component=dockerd",
+  "time=\"2026-12-28T09:23:11.307606514Z\" level=info msg=\"time=\\\"2026-12-28T09:23:11.307458550Z\\\" level=warning msg=\\\"ShouldRestart failed, container will not be restarted\\\" container=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 daemonShuttingDown=false error=\\\"restart canceled\\\" execDuration=44.020842998s exitStatus=\\\"{137 2026-12-28 09:23:11.291244026 +0000 UTC}\\\" hasBeenManuallyStopped=true restartCount=3\" component=dockerd",
+  "time=\"2026-12-28T09:23:11.558505418Z\" level=info msg=\"<< POST /v1.51/containers/sre-sandbox-worker-1/stop (10.307241565s)\" component=apiproxy"
+ ],
+ "kernel_journal": []
+}

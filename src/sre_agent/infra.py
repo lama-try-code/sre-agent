@@ -18,7 +18,7 @@ from sre_agent.onset import (
     date_event,
     find_onset,
 )
-from sre_agent.report import Onset
+from sre_agent.report import LogEvent, LogEventKind, Onset
 
 SOURCE_TIMEOUT_S = 10
 # Every state a tool below can report as wrong. A Hypothesis about anything else cannot be supported by these tools.
@@ -51,6 +51,25 @@ class HistorySource(Protocol):
 
     def history(self, service: str, start: datetime, end: datetime) -> tuple[History, dict[str, Any]]:
         """Recorded samples and the raw responses; ValueError or OSError when they cannot be read."""
+
+
+@dataclass(frozen=True)
+class LogRead:
+    events: list[LogEvent]  # oldest first; only this service's, only inside the time asked for
+    # nothing is missing from here on, so an event that is not there did not happen; None when the source cannot tell
+    complete_since: datetime | None
+    raw: Any  # the matching lines, masked
+
+
+@runtime_checkable
+class LogSource(Protocol):
+    """Several can cover one service: the host's log and the application's."""
+
+    services: dict[str, str]
+    covers: frozenset[LogEventKind]  # what this log would show if it happened; it says nothing about other kinds
+
+    def log_events(self, service: str, start: datetime, end: datetime) -> LogRead:
+        """PermissionError when the operator does not allow reading; ValueError or another OSError when it cannot be read."""
 
 
 @dataclass(frozen=True)
