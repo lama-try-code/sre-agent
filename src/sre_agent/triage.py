@@ -25,16 +25,15 @@ from pydantic import ValidationError
 
 from sre_agent.alert import Alert, without_lone_surrogates
 from sre_agent.gate import apply_gate, onset_on, undocumented
-from sre_agent.infra import SYMPTOMS, Reading, build_infra_tools
+from sre_agent.infra import SYMPTOMS, Reading, build_infra_tools, why_not
 from sre_agent.knowledge import (
     KnowledgeSource,
     build_knowledge_tools,
     check_knowledge_base,
 )
-from sre_agent.report import Citation, Evidence, Finding, TriageReport
-
-# Data sources a Specialist can use; any without an adapter is reported as not checked.
-ALL_SOURCES = {"prometheus", "loki", "docker", "github", "knowledge_base"}
+from sre_agent.report import Citation, Evidence, Finding, TriageReport, WhyOpen
+from sre_agent.runbook_line import line_problem
+from sre_agent.tree import ENDED, UNEXPLAINED, without_root_cause
 
 
 class Adapter(Protocol):
@@ -107,26 +106,39 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         except ValueError as e:
             problems.append(str(e))
             adapters = {name: a for name, a in adapters.items() if name != "knowledge_base"}
-    not_checked = sorted(ALL_SOURCES - adapters.keys())
+    answered: dict[str, bool] = {}  # each connected source that was asked, and whether it ever answered
+
+    def not_checked() -> list[str]:
+        """Connected sources that never answered. The Knowledge Base is the assistant's own, and nothing passes without it.
+        Any other missing capability is an open branch, in no product's name."""
+        return sorted({name for name, ok in answered.items() if not ok} | ({"knowledge_base"} - adapters.keys()))
+
     # Only Specialists with a source can verify a Hypothesis, so only they are offered to the model.
     enabled = {a.specialist for a in adapters.values()}
     tools = [t for t in SPECIALIST_TOOLS if t.name.removeprefix("ask_") in enabled]
+    alerted = sorted({a.service or "the service of the Alert" for a in alerts})
     if not tools:
         return TriageReport(
             alert_titles=[a.title for a in alerts],
             verdict="inconclusive",
             stop_reason="no_verifiable_source",
-            sources_not_checked=not_checked,
+            sources_not_checked=not_checked(),
             model_problems=problems,
+            without_root_cause=without_root_cause([], dict.fromkeys(alerted, "not connected")),
         )
     supervisor_model = model.bind_tools(tools)
     # a resolved Alert in the group is not what needs explaining
     starts = [a.starts_at for a in alerts if a.status == "firing"] or [a.starts_at for a in alerts]
     # App tools arrive in a later ticket
     toolsets: dict[str, dict[str, StructuredTool]] = {
-        "infra": {t.name: t for t in build_infra_tools(adapters, min(starts), max(starts), config.onset)},
+        "infra": {t.name: t for t in build_infra_tools(adapters, min(starts), max(starts), config.onset, answered)},
         "knowledge": {t.name: t for t in build_knowledge_tools(adapters)},
     }
+    configured = {name: list(get_args(t.args_schema.model_fields["service"].annotation)) for name, t in toolsets["infra"].items()}
+    # services whose state was not read yet, and why; what is left of them is an open branch of the report
+    state_unread: dict[str, WhyOpen] = {
+        s: "not checked" if s in configured.get("service_status", []) else "not connected"
+        for s in dict.fromkeys(s for services in configured.values() for s in services)} or dict.fromkeys(alerted, "not connected")
     prompts = {"infra": config.infra_prompt, "knowledge": config.knowledge_prompt}
     bound_models = {name: model.bind_tools(list(offered.values())) for name, offered in toolsets.items() if offered}
 
@@ -231,6 +243,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 finding = downgraded(finding, "No Evidence was cited.")
             elif specialist == "knowledge" and not finding.citation_ids:
                 finding = downgraded(finding, "No Citation read for this Hypothesis was cited.")
+        if specialist == "knowledge" and finding.verdict != "inconclusive":
+            finding = with_checked_line(finding, reply, messages, [c for c in citations if c.id in citable], board)
         if finding.verdict == "supported":
             shown = [e for i in finding.evidence_ids if (e := entries[i]).symptoms and e.args["service"] == asked.service]
             onset = onset_on(board, asked)
@@ -243,9 +257,33 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             elif onset != "new":
                 finding = downgraded(finding, "No baseline from before the Alert to compare with, or no record of when the symptom began."
                                      if onset == "unknown" else f"The symptom was seen {onset}.")
+            elif asked.state_or_change in UNEXPLAINED:  # true, but only a clue; the Supervisor must not stop here
+                finding = finding.model_copy(update={"rationale": f"Why it ended is not proven, so this cannot be the Root Cause. {finding.rationale}"})
         if NO_PRECEDENT in results and not any(r.startswith(("[", "{")) for r in results) and not finding.rationale.startswith("No Precedent"):
             finding = finding.model_copy(update={"rationale": f"No Precedent. {finding.rationale}"})
         return finding
+
+    def with_checked_line(finding: Finding, reply: AIMessage, messages: list[AnyMessage], readable: list[Citation], board: list[Evidence]) -> Finding:
+        """The Finding, citing the section that holds the Runbook line it relies on. A line that is not there or does not
+        fit the Evidence is refused with the reason, and the Specialist may answer once more."""
+        problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board)
+        if problem and not out_of_time():
+            problems.append(f"knowledge: refused the Runbook line: {problem}")
+            retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.")]
+            ids = {e.id for e in board}
+            again = ask_model("knowledge", model, retry, set(), lambda r: read_finding(finding, r, set(), set()) is not None)
+            second = again and read_finding(finding, again, ids, {c.id for c in readable})
+            # one more try, not a way around the checks its first answer passed
+            if second and cited_ids(again) <= ids | {c.id for c in readable}:
+                if second.verdict == "inconclusive":
+                    return second
+                finding = second
+                problem, holding = line_problem(finding, final_json(again).get("sign"), readable, board)
+                if not problem and not (finding.evidence_ids and finding.citation_ids):
+                    problem = "it cited no Evidence or no Citation"
+        if problem:
+            return downgraded(finding, f"The Runbook line it relies on was refused: {problem}.")
+        return finding.model_copy(update={"citation_ids": holding})
 
     def record_tool_call(specialist: str, tools_by_name: dict[str, StructuredTool], call: dict, board: list[Evidence],
                          citations: list[Citation], raw: dict[str, Any]) -> str:
@@ -262,13 +300,23 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         except (ValueError, KeyError, OSError) as e:
             if specialist == "infra":  # a Knowledge tool also refuses a wrong call this way
                 problems.append(f"{SOURCE_FAILED} {t.name} {args['service']}: {e}")
+                if t.name == "service_status" and args["service"] in state_unread:
+                    state_unread[args["service"]] = why_not(e)
             return f"Error: {e}"  # the Specialist sees the failure and can answer inconclusive
         if isinstance(result, Reading):
             ev = Evidence(id=f"E{len(board) + 1}", specialist=specialist, tool=t.name, args=args, timestamp=datetime.now(UTC),
                           data=result.data, baseline=result.baseline,
-                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptoms=result.symptoms, began_at=result.began_at)
+                          observed_at=result.observed_at, baseline_at=result.baseline_at, symptoms=result.symptoms, began_at=result.began_at,
+                          confirmed=result.confirmed, ruled_out=result.ruled_out, unknown=result.unknown)
             board.append(ev)
             raw[ev.id] = result.raw
+            if t.name == "service_status":
+                state_unread.pop(args["service"], None)
+            # a log the operator closed is a setting, not a failure that another run could mend
+            for said, why in result.logs_unread.items():
+                problem = said if why == "not allowed to read" else f"{SOURCE_FAILED} {said}"
+                if problem not in problems:  # each reading meets it again
+                    problems.append(problem)
             return json.dumps(compact_evidence([ev])[0])
         if t.name == "read_document":
             read = []
@@ -287,9 +335,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         new, raw = [], {}
         if "service_status" not in toolsets["infra"]:
             return new, raw
-        configured = get_args(toolsets["infra"]["service_status"].args_schema.model_fields["service"].annotation)
         # shortcut: one read at a time; read in parallel when many services are configured
-        for service in configured:
+        for service in configured["service_status"]:
             if out_of_time():
                 break
             record_tool_call("infra", toolsets["infra"], {"name": "service_status", "args": {"service": service}}, new, [], raw)
@@ -412,7 +459,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         checks_made=[f"first look: {e.tool} {e.args['service']}" for e in board]
         + [f"{f.specialist}: {f.hypothesis}" for f in final["findings"]],
         suggested_next_checks=next_checks(final["messages"][-1]),
-        sources_not_checked=not_checked,
+        sources_not_checked=not_checked(),
+        without_root_cause=None if accepted else without_root_cause(final["board"], state_unread),
     )
 
 
@@ -447,10 +495,11 @@ def symptom_named(text: str, service: str, board: list[Evidence]) -> str:
     neither a Root Cause nor a refutation depends on how the model words it. Its own words when there is no symptom."""
     said = re.sub(r"[\W_]", "", text).casefold()
     shown = [s for e in board if e.args.get("service") == service for s in e.symptoms]
-    if said.startswith("restart"):  # that is how it came back; what took it down is the Hypothesis, when the board shows it
-        said = next((s.replace("_", "") for s in shown if s in ("stopped", "crashed", "oom_killed")), said)
+    ended = next((s for s in ENDED if s in shown), None)  # a proven state before "exited", when a later reading proved it
+    if ended and said.startswith("restart"):  # that is how it came back; what took it down is the Hypothesis
+        return ended
     fallback = "restarted" if said.startswith("restart") else " ".join(text.split())  # e.g. "restarts_15m is 1", not read yet
-    return next((s for s in SYMPTOMS if s.replace("_", "") == said), shown[0] if shown else fallback)
+    return next((s for s in SYMPTOMS if s.replace("_", "") == said), ended or (shown[0] if shown else fallback))
 
 
 def next_checks(last: AnyMessage) -> list[str]:

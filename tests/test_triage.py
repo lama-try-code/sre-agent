@@ -1,8 +1,10 @@
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fake_logs import log_of
 from fake_model import (
     ALL_SPECIALISTS,
     FixtureAdapter,
@@ -15,12 +17,12 @@ from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
-from sre_agent.triage import ALL_SOURCES, TriageConfig, triage
+from sre_agent.triage import TriageConfig, triage
 
 API_DOWN = [alert_from_text("api down")]
 
 
-def test_no_sources_stops_before_asking_the_model_and_lists_every_source_not_checked():
+def test_no_sources_stops_before_asking_the_model_and_names_no_product():
     model = scripted()  # empty script: any model call would raise
 
     report = triage(API_DOWN, TriageConfig(), model=model, adapters={})
@@ -28,7 +30,9 @@ def test_no_sources_stops_before_asking_the_model_and_lists_every_source_not_che
     assert report.verdict == "inconclusive"
     assert report.root_cause is None
     assert report.stop_reason == "no_verifiable_source"
-    assert report.sources_not_checked == sorted(ALL_SOURCES)
+    assert report.sources_not_checked == ["knowledge_base"]  # the assistant's own; every other gap is an open branch
+    assert [(u.what, u.why) for u in report.without_root_cause.unknown] == [("running", "not connected")]
+    assert not re.search("docker|prometheus|loki|github", (report.to_markdown() + report.model_dump_json()).lower())
     assert report.alert_titles == ["api down"]
 
 
@@ -85,8 +89,7 @@ def test_configured_source_is_not_listed_as_not_checked():
 
     report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": FixtureAdapter("infra")})
 
-    assert "docker" not in report.sources_not_checked
-    assert "prometheus" in report.sources_not_checked
+    assert report.sources_not_checked == ["knowledge_base"]
 
 
 def test_markdown_and_json_carry_the_same_content():
@@ -111,12 +114,17 @@ def _stopped_api_sources():
     }, fx.ALERT_START
 
 
+def _stopped_api_with_its_log():
+    sources, start = _stopped_api_sources()
+    return sources | {"logs": log_of(sources["docker"])}, start
+
+
 def _call(name: str, args: dict, call_id: str) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
 
 
 def test_stopped_api_alert_yields_inconclusive_with_infra_evidence_on_the_board(monkeypatch):
-    sources, start = _stopped_api_sources()
+    sources, start = _stopped_api_with_its_log()
 
     class HourLater(datetime):  # the triage runs an hour after the Alert
         @classmethod
@@ -238,7 +246,7 @@ def test_unreadable_specialist_reply_is_retried():
 
 
 def test_specialist_repeating_a_call_reads_it_once_and_must_then_answer():
-    sources, start = _stopped_api_sources()
+    sources, start = _stopped_api_with_its_log()
     finding = {"verdict": "supported", "evidence_ids": ["E2"], "rationale": "stopped, was up"}
     repeated = [_call("service_status", {"service": "api"}, f"t{i}") for i in range(2)]
     alert = alert_from_text("api down").model_copy(update={"starts_at": start})
@@ -357,6 +365,7 @@ def test_a_failed_read_can_be_tried_again():
     import test_infra_adapters as fx
 
     source = _api_state(Status="exited")
+    logs = log_of(source)
     good, reads = source.inspect, []
 
     def flaky(container):
@@ -370,7 +379,7 @@ def test_a_failed_read_can_be_tried_again():
     calls = [_call("service_status", {"service": "api"}, f"t{i}") for i in range(2)]
     model = scripted(ask("infra", "api stopped", "c1"), *calls, AIMessage(content=json.dumps(finding)), done())
 
-    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": source, "prometheus": fx.was_up()})
+    report = triage(API_DOWN, TriageConfig(), model=model, adapters={"docker": source, "prometheus": fx.was_up(), "logs": logs})
 
     assert [e.id for e in report.evidence] == ["E1", "E2"]
     assert [f.verdict for f in report.findings] == ["supported"]

@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import test_infra_adapters as fx
+from fake_logs import FakeLogSource
 
 from sre_agent.infra import build_infra_tools
 from sre_agent.knowledge import KnowledgeSource, build_knowledge_tools
@@ -29,7 +30,8 @@ def test_the_documents_agents_md_points_to_exist():
 def test_specialists_get_only_their_own_read_tools():
     # a new tool must be added here on purpose, after checking that it only reads (ADR-0004).
     # A write tool must also be refused in eval mode, which needs a mechanism that does not exist yet.
-    sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.was_up(), "knowledge_base": KnowledgeSource("kb.db")}
+    sources = {"docker": fx.docker("docker_inspect_api_running.json"), "prometheus": fx.was_up(), "knowledge_base": KnowledgeSource("kb.db"),
+               "host_log": FakeLogSource({"api": []})}
 
-    assert {t.name for t in build_infra_tools(sources, fx.ALERT_START)} == {"service_status", "restart_count"}
+    assert {t.name for t in build_infra_tools(sources, fx.ALERT_START)} == {"service_status", "restart_count", "log_events"}
     assert {t.name for t in build_knowledge_tools(sources)} == {"search_knowledge_base", "read_document"}

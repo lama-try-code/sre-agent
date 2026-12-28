@@ -35,21 +35,19 @@ class DockerSource:
     def status(self, service: str) -> ServiceState:
         [container] = self.inspect(self.services[service])
         s = container["State"]
-        ended = s["FinishedAt"]
         return ServiceState(
             state=_state(s), exit_code=None if s["Status"] == "running" else s["ExitCode"], oom_killed=s["OOMKilled"],
             health=s.get("Health", {}).get("Status"),  # None when the image defines no healthcheck
             restart_count=container["RestartCount"],
-            ended_at=ended if datetime.fromisoformat(ended).year > 1 else None,  # Docker writes year 1 for never
-            raw=container)
+            ended_at=_instant(s["FinishedAt"]), started_at=_instant(s.get("StartedAt")), raw=container)
+
+
+def _instant(text: str | None) -> str | None:
+    return text if text and datetime.fromisoformat(text).year > 1 else None  # Docker writes year 1 for never
 
 
 def _state(state: dict[str, Any]) -> str:
-    status = state["Status"]
-    if status != "exited":
-        return status  # running, restarting, paused, created, dead
-    if state["OOMKilled"]:
+    """Why it ended is not Docker's to say: only its out-of-memory flag tells more than that it did."""
+    if state["Status"] == "exited" and state["OOMKilled"]:
         return "oom_killed"
-    # shortcut: any non-zero exit reads as crashed, though an app may exit non-zero on purpose; the raw
-    # exit_code stays in the data so a reader can tell.
-    return "crashed" if state["ExitCode"] != 0 else "stopped"
+    return state["Status"]  # running, restarting, exited, paused, created, dead

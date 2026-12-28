@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fake_logs import log_of
 
 from sre_agent.docker import DockerSource
 from sre_agent.infra import build_infra_tools
@@ -56,7 +57,7 @@ def run(tools, name: str, **args):
 
 def test_stopped_container_reads_as_stopped_with_up_baseline_from_before_the_alert():
     tools = build_infra_tools(
-        {"docker": docker("docker_inspect_api_stopped.json"),
+        {"docker": docker("docker_inspect_api_stopped.json"), "logs": log_of(docker("docker_inspect_api_stopped.json")),
          "prometheus": was_up()},
         ALERT_START,
     )
@@ -84,7 +85,7 @@ def test_running_container_reads_as_running():
     ("state", "expected"),
     [
         ({"Status": "exited", "ExitCode": 137, "OOMKilled": True}, "oom_killed"),
-        ({"Status": "exited", "ExitCode": 1, "OOMKilled": False}, "crashed"),
+        ({"Status": "exited", "ExitCode": 1, "OOMKilled": False}, "exited"),  # why is not Docker's to say
         ({"Status": "restarting", "ExitCode": 1, "OOMKilled": False}, "restarting"),
     ],
 )
@@ -139,7 +140,7 @@ def test_docker_reading_survives_an_unavailable_baseline_source():
 
     ev = run(tools, "service_status", service="api")
 
-    assert ev.data["state"] == "stopped"
+    assert ev.data["state"] == "exited"
     assert ev.baseline == {"error": "baseline unavailable: connection refused"}
 
 
@@ -191,7 +192,8 @@ def failing(exits, down_for: float = 20, recorded: float = 600, restart_count: i
     if alert_start < down[len(at) - 1][1]:
         container["State"] |= {"Status": "restarting", "Restarting": True, "ExitCode": 1}
     history = prometheus(lambda t: not any(a <= t < b for a, b in down), sorted(b for _, b in down), alert_start - timedelta(minutes=recorded))
-    return {"docker": DockerSource({"api": "api"}, inspect=lambda _: [container]), "prometheus": history}
+    source = DockerSource({"api": "api"}, inspect=lambda _: [container])
+    return {"docker": source, "prometheus": history, "logs": log_of(source)}  # the log is what shows that it crashed
 
 
 def every(minutes: float, since: float, until: float = 0) -> list[float]:

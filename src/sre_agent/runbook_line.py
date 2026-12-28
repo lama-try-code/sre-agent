@@ -1,0 +1,99 @@
+"""Does the Runbook line a Knowledge Specialist relies on exist, and does its sign fit the Evidence? (ADR-0003, issue #31)
+
+Seen with a small model: it quoted the line for exit code 137 while the Evidence held no exit code at all."""
+
+import re
+from typing import Any
+
+from sre_agent.report import Citation, Evidence, Finding, split_words
+from sre_agent.tree import ENDED, SIGKILL_CODE
+
+# How Runbooks write a state, in split_words() form. Longest first, so "out of memory" is not cut short.
+_STATES = {"out of memory": "oom_killed", "oom killed": "oom_killed", "restarting": "restarting", "restarted": "restarting",
+           "unhealthy": "unhealthy", "stopped": "stopped", "crashed": "crashed", "running": "running", "exited": "exited",
+           "killed": "killed", "paused": "paused"}
+_STATE = rf"({'|'.join(_STATES)})\b"
+# "exit code 0", "Exited (137)", "exit status is 1 or 2"; not "exited 5 minutes ago", "exit code 1 to 127" or "exit code other than 0"
+_EXIT_CODE = re.compile(r"\bexit(?:ed|s)?(?: with)?(?: codes?| status)?(?: is| was| of)?[\s:=(]{1,3}"
+                        r"(\d{1,3}(?:(?:,| or| and|,? or) ?\d{1,3})*)\b(?! ?(?:-|to\b|s\b|sec|min|hour|day|times))")
+_OOM_FLAG = re.compile(r"\boom killed(?: is|:)? ?=? ?(true|false)\b")
+
+
+def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: list[Evidence]) -> tuple[str | None, list[str]]:
+    """What is wrong with the quoted line, or None, and the ids of the sections that hold it. readable: the sections read for
+    this Hypothesis. A line without an exit code or a state cannot contradict anything, so it only has to exist."""
+    cited = [c for c in readable if c.id in finding.citation_ids]
+    if not (isinstance(sign, str) and _plain(sign)):
+        # nothing to choose between when the cited section is one line
+        if any(len(_lines(c.quote)) != 1 for c in cited):
+            return "`sign` is missing; copy the one line of the section you rely on into it", finding.citation_ids
+        holding = {c.id: _lines(c.quote) for c in cited}
+    else:
+        holding = {c.id: lines for c in readable if (lines := _quoted(c.quote, sign)) is not None}
+        if not holding:
+            return "`sign` is not in a section you read for this Hypothesis; copy the line exactly, word for word", finding.citation_ids
+        if chosen := {i: lines for i, lines in holding.items() if i in finding.citation_ids}:
+            holding = chosen
+    if len({tuple(map(_plain, lines)) for lines in holding.values()}) > 1 or any(lines == [] for lines in holding.values()):
+        return "`sign` fits several lines; copy the whole line you rely on", finding.citation_ids
+    lines = next(iter(holding.values()))
+    entries = [e for e in board if e.args.get("service") == finding.service and "exit_code" in e.data]
+    # Documentation about another state is how a wrong Hypothesis is refuted. A state the Evidence shows cannot be.
+    if finding.verdict == "supported" or any(e.onset_of(finding) for e in board):
+        for line in lines:
+            if problem := _contradiction(line, entries[-1] if entries else None):
+                return problem, finding.citation_ids
+    return None, list(holding)
+
+
+def _plain(text: str) -> str:
+    """Without Markdown, list markers, case and line breaks, which models drop or change when they copy."""
+    text = re.sub(r"^[ \t]*(?:(?:[-+*>#]+|\d+\.)[ \t]+)+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"[`*\\]", "", text).translate(str.maketrans("“”‘’–—", "\"\"''--"))
+    return " ".join(split_words(text).split())
+
+
+def _lines(quote: str) -> list[str]:
+    return [line for line in quote.splitlines() if _plain(line)]
+
+
+def _quoted(quote: str, sign: str) -> list[str] | None:
+    """The lines of the section that the sign was copied from; None when it is not there, [] when it fits several places."""
+    wanted = _plain(sign).strip(" \"'.,;:")
+    text, spans = "", []
+    for line in _lines(quote):
+        start = len(text)
+        text += _plain(line) + " "
+        spans.append((start, len(text) - 1, line))
+    places = [[line for start, end, line in spans if start < m.end() and m.start() < end]
+              for m in re.finditer(rf"(?<!\w){re.escape(wanted)}(?!\w)", text)] if wanted else []
+    if not places:
+        return None
+    return places[0] if all(p == places[0] for p in places) else []
+
+
+def _contradiction(line: str, entry: Evidence | None) -> str | None:
+    text = _plain(line)
+    data = entry.data if entry else {}
+    codes = {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
+    if codes and data.get("exit_code") not in codes:
+        shown = "no exit code" if data.get("exit_code") is None else f"exit code {data['exit_code']}"
+        return f"that line is about exit code {' or '.join(map(str, sorted(codes)))}, but the Evidence shows {shown}; choose the line that fits the Evidence"
+    if entry is None:
+        return None
+    fits = {str(data.get("state")), str(data.get("ended_as")), *entry.symptoms, *entry.confirmed}
+    if fits & {*ENDED}:
+        fits.add("exited")
+    if data.get("exit_code") == SIGKILL_CODE:
+        fits.add("killed")
+    flag = _OOM_FLAG.search(text)
+    if flag and (flag.group(1) == "true") != ("oom_killed" in fits):
+        return f"that line is about a service {'' if flag.group(1) == 'true' else 'not '}out of memory, which the Evidence does not show; choose the line that fits the Evidence"
+    # Only a state the line is marked with is its sign; the same word in running text can mean anything ("not stopped").
+    marked = [_plain(m) for m in re.findall(r"`([^`]+)`|\*\*(.+?)\*\*", line) for m in m if m] + re.findall(rf"\bstate(?: is|:|=)? {_STATE}", text)
+    named = {_STATES[m.group(1)] for mark in marked if (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
+    if flag:
+        named.discard("oom_killed")
+    if named and not named & fits:
+        return f"that line is about {' or '.join(map(split_words, sorted(named)))}, but the Evidence shows {split_words(str(data.get('state')))}; choose the line that fits the Evidence"
+    return None
