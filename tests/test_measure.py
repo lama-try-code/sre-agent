@@ -49,7 +49,7 @@ def test_each_tool_call_is_timed_also_one_that_fails_and_triage_gets_its_own_too
             raise ValueError("timed out")
         return service
 
-    build = lambda *a, **k: [StructuredTool.from_function(read, name="service_status")]  # noqa: E731
+    build = lambda *a, **k: [StructuredTool.from_function(read, name="service_status")]
     monkeypatch.setattr(triage_module, "build_infra_tools", build)
     calls: dict[str, list[float]] = {}
 
