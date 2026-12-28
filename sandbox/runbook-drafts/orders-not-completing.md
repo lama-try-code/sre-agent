@@ -85,11 +85,8 @@ Follow an order from the start of its way to the end.
 
 ## Possible resolutions
 
-- **A part was stopped by mistake:** start it, for example `docker compose -f sandbox/docker-compose.yml start worker`. Waiting orders are then taken from the queue, about two a second.
-- **Stopped for maintenance:** leave it, and tell the person who raised the Alert.
+- **A part is not running, or hangs:** see the Runbook "Service unreachable", first Troubleshooting, then Possible resolutions. Once the `worker` runs again, it takes the waiting orders from the queue, about two a second.
 - **Redis or Postgres is down:** bring it back first. The `api` and the `worker` recover by themselves.
-- **The `worker` crashed:** save its log, then start it once. If it fails again, roll back the last change.
-- **The `worker` hangs:** save its log, then restart it.
 - **The `worker` is too slow:** find out what changed: more orders, or slower ones. Restarting does not help.
 - **Orders left behind as `queued` with an empty queue:** write down their ids and escalate. Do not change the table by hand.
 

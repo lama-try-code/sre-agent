@@ -54,7 +54,7 @@ If a change lines up with the start, go back to the last good commit for that fo
 
 ## Troubleshooting
 
-The examples use `worker`; put in the service from the Alert. Start with its status in `ps -a`.
+In the commands, replace `<service>` with the one you are checking. Start with its status in `ps -a`.
 
 1. **Up, but it does not answer.** The process hangs or the path to it is broken. `(Paused)` means someone froze it. If the check works inside but not outside, look at the published port.
 2. **Restarting.** It starts and fails again and again. Read the end of its log. An error about reaching Postgres or Redis points there: check that container first.
@@ -66,8 +66,8 @@ The examples use `worker`; put in the service from the Alert. Start with its sta
 Save the readings before you start it again: a restart clears the memory flag.
 
 ```
-docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' sre-sandbox-worker-1
-docker compose -f sandbox/docker-compose.yml logs --tail 50 worker
+docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' sre-sandbox-<service>-1
+docker compose -f sandbox/docker-compose.yml logs --tail 50 <service>
 ```
 
 The number in brackets in `ps -a`, the first field here, tells you where to look next, not what happened:
@@ -81,8 +81,8 @@ The number in brackets in `ps -a`, the first field here, tells you where to look
 Docker's log shows who ended it. On Docker Desktop for Windows, in PowerShell:
 
 ```
-$id = docker inspect -f '{{.Id}}' sre-sandbox-worker-1
-Select-String -Path "$env:LOCALAPPDATA\Docker\log\vm\init.log*" -Pattern "POST .*($id|sre-sandbox-worker-1)/(stop|kill|restart)|using the force.*$id|oom-kill:.*$id" | Select-Object -ExpandProperty Line
+$id = docker inspect -f '{{.Id}}' sre-sandbox-<service>-1
+Select-String -Path "$env:LOCALAPPDATA\Docker\log\vm\init.log*" -Pattern "POST .*($id|sre-sandbox-<service>-1)/(stop|kill|restart)|using the force.*$id|oom-kill:.*$id" | Select-Object -ExpandProperty Line | Sort-Object
 ```
 
 On a Linux host (not tried yet with Docker's own log there, which may leave out the `POST` lines):
@@ -101,6 +101,7 @@ Compare the times with the moment it exited. Each request shows twice, when it c
 | `POST .../kill`, alone or with `?signal=SIGKILL` | **killed** directly | out of memory, a slow stop |
 | `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | **out of memory**: the container reached its own limit | a stop or kill by a person |
 | `oom-kill:constraint=CONSTRAINT_NONE` | **host out of memory** | the container's own limit |
+| `POST .../restart` | it was asked to stop and start again, so it should be running | nothing |
 | none of these, and the log goes back far enough | **not known** | nothing |
 
 These logs show the request, not the person. Ask who sent it. In the last case, write down what you checked and escalate; do not pick the likeliest cause.
@@ -109,7 +110,7 @@ These logs show the request, not the person. Ask who sent it. In the last case, 
 
 ## Possible resolutions
 
-- **Stopped or killed by mistake:** `docker compose -f sandbox/docker-compose.yml start worker`.
+- **Stopped or killed by mistake:** `docker compose -f sandbox/docker-compose.yml start <service>`.
 - **Stopped for maintenance:** leave it, and tell the person who raised the Alert.
 - **Crashed:** save the log first, then start it once. If it fails again, roll back the last change instead of restarting it repeatedly.
 - **Out of memory:** starting it again only buys time. Find what grew before raising a limit.
