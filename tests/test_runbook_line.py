@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import test_infra_adapters as fx
 from fake_logs import log_of
-from fake_model import ask, done, scripted
+from fake_model import ScriptedChatModel, ask, done, scripted
 from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
@@ -195,6 +195,25 @@ def test_a_refused_line_is_tried_once_more_and_the_reason_is_in_the_report(tmp_p
 
     assert report.root_cause == "api stopped"
     assert any("refused the Runbook line" in p and "exit code 137" in p for p in report.model_problems)
+
+
+def test_an_undecided_answer_on_a_wrong_line_is_asked_again_with_only_the_lines_that_can_fit(tmp_path, monkeypatch):
+    # Seen with a small model: "on purpose or by mistake", a line of another section, kept it from deciding that the api stopped
+    seen, generate = [], ScriptedChatModel._generate
+    monkeypatch.setattr(ScriptedChatModel, "_generate", lambda self, messages, *a, **k: seen.append(messages) or generate(self, messages, *a, **k))
+    undecided = {"sign": "**Not listed.** The container was removed, not stopped.", "verdict": "inconclusive", "citation_ids": ["C6"]}
+
+    report = run(tmp_path, undecided, {"sign": ORDERLY, "citation_ids": ["C6"]})
+
+    assert report.root_cause == "api stopped"
+    [again] = [m for m in seen if "these are the lines of the Runbook" in m[-1].content]
+    assert "orderly" in again[-1].content and "Not listed" not in "".join(m.content for m in again)
+
+
+def test_an_undecided_answer_stays_undecided_when_the_second_one_is_too(tmp_path):
+    undecided = {"sign": "**Not listed.** The container was removed, not stopped.", "verdict": "inconclusive", "citation_ids": ["C6"]}
+
+    assert run(tmp_path, undecided, undecided).root_cause is None
 
 
 def test_no_answer_after_a_refused_line_counts_as_a_silent_model(tmp_path):

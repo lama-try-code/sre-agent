@@ -240,17 +240,19 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         citable = {c.id for c in citations if specialist != "knowledge" or any(json.dumps(compact_citations([c])[0]) in r for r in results)}
         finding = (reply and read_finding(asked, reply, set(entries), citable)) or asked.model_copy(
             update={"rationale": NO_USABLE_ANSWER})
+        undecided = finding.verdict == "inconclusive" and finding.evidence_ids and finding.citation_ids
         if unknown := cited_ids(reply) - entries.keys() - {c.id for c in citations}:
             problems.append(f"{specialist}: cited ids that are not on the board: {', '.join(sorted(unknown))}")
             if finding.verdict != "inconclusive":
                 finding = downgraded(finding, "It cited ids that are not on the board.")
+            undecided = False
         if finding.verdict != "inconclusive":
             # a Verdict from documentation compares the two, so it needs both
             if not finding.evidence_ids:
                 finding = downgraded(finding, "No Evidence was cited.")
             elif specialist == "knowledge" and not finding.citation_ids:
                 finding = downgraded(finding, "No Citation read for this Hypothesis was cited.")
-        if specialist == "knowledge" and finding.verdict != "inconclusive":
+        if specialist == "knowledge" and (finding.verdict != "inconclusive" or undecided):
             finding = with_checked_line(finding, reply, messages, [c for c in citations if c.id in citable], board)
         if finding.verdict == "supported":
             shown = [e for i in finding.evidence_ids if (e := entries[i]).symptoms and e.args["service"] == asked.service]
@@ -274,11 +276,18 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         """The Finding, citing the section that holds the Runbook line it relies on. A line that is not there or does not
         fit the Evidence is refused with the reason, and the Specialist may answer once more."""
         problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board)
+        options = "".join(f"\n\nSection {c.id}:\n" + "\n".join(lines) for c in readable if (lines := fitting_lines(finding.service, [c], board)))
+        if finding.verdict == "inconclusive" and not (problem and options):
+            return finding
         if problem and not out_of_time():
             problems.append(f"knowledge: refused the Runbook line: {problem}")
-            options = "".join(f"\n{line}" for line in fitting_lines(finding.service, readable, board))
-            offer = f"\n\nLines that do not contradict the Evidence; copy the one that fits, or answer inconclusive if none does:{options}" if options else ""
-            retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.{offer}")]
+            if options:  # without the rest of the Runbook: a small model weighs lines that say nothing about the Hypothesis
+                asked_at = next(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+                retry = [*messages[:asked_at + 1], HumanMessage(
+                    "Your tools are closed. You searched, and these are the lines of the Runbook that do not contradict the Evidence. Copy the one that fits into `sign`, "
+                    f"cite its section, decide the verdict from it, or answer inconclusive if none fits. `log_events` on the board is what the platform's log shows about this exit. Reply with only the final JSON.{options}")]
+            else:
+                retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.")]
             ids = {e.id for e in board}
             again = ask_model("knowledge", model, retry, set(), lambda r: read_finding(finding, r, set(), set()) is not None)
             second = again and read_finding(finding, again, ids, {c.id for c in readable})
