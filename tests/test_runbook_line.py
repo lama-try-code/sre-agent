@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
-from sre_agent.report import Citation, Evidence, Finding
+from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding
 from sre_agent.runbook_line import fitting_lines, line_problem
 from sre_agent.triage import TriageConfig, triage
 
@@ -121,16 +121,23 @@ def test_any_other_number_is_not_a_number_the_section_names():
 
     assert "exit code 0" in check(other, STOPPED)
     assert "exit code 137" in check(other, FORCE_STOPPED)
+    assert check(other, evidence("stopped", 143))  # it was asked to end, so it did not fail by itself
+
+
+@pytest.mark.parametrize("sign", ["**Up, but the service does not answer.**", "**Not listed.** The container was removed, not stopped."])
+def test_a_line_about_another_status_is_refused(sign):
+    assert check(sign, STOPPED)
 
 
 def test_the_drafts_table_tells_a_stop_from_a_kill():
     draft = (Path(__file__).parent.parent / "sandbox/runbook-drafts/service-unreachable.md").read_text(encoding="utf-8")
     section = draft.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
     rows = {name: next(line for line in section.splitlines() if start in line) for name, start in (
-        ("stop", "none of the lines below"), ("kill", "**killed** directly"), ("memory", "CONSTRAINT_MEMCG`"))}
+        ("stop", "none of the lines below"), ("force", "then `failed to exit"), ("host", "CONSTRAINT_NONE"), ("open", "none of these"), ("kill", "**killed** directly"), ("memory", "CONSTRAINT_MEMCG`"))}
 
     assert check(rows["stop"], STOPPED, section) is None
-    assert check(rows["kill"], STOPPED, section) and check(rows["memory"], STOPPED, section)
+    assert all(check(rows[name], STOPPED, section) for name in ("kill", "memory", "force", "host", "open"))
+    assert check(rows["host"], OOM, section) and check(rows["open"], CRASHED, section)
     assert check(rows["memory"], OOM, section) is None and check(rows["stop"], OOM, section)
 
 
@@ -160,7 +167,7 @@ def run(tmp_path, *answers):
 
     troubleshooting = 2 + RUNBOOK.split("## Troubleshooting")[0].count("\n## ")  # the title and its text are the first section
     model = scripted(ask("infra", "api stopped", "c1"), reply(), call("search_knowledge_base", query="orderly shutdown"),
-                     call("read_document", section=troubleshooting), *(reply(**a) for a in answers), done())
+                     call("read_document", section=troubleshooting), *(reply(**a) if a else AIMessage(content="") for a in answers), done())
     alert = alert_from_text("api down").model_copy(update={"starts_at": fx.ALERT_START})
     return triage([alert], TriageConfig(), model=model, adapters=sources)
 
@@ -170,6 +177,12 @@ def test_a_refused_line_is_tried_once_more_and_the_reason_is_in_the_report(tmp_p
 
     assert report.root_cause == "api stopped"
     assert any("refused the Runbook line" in p and "exit code 137" in p for p in report.model_problems)
+
+
+def test_no_answer_after_a_refused_line_counts_as_a_silent_model(tmp_path):
+    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, *[None] * 3)
+
+    assert report.root_cause is None and NO_USABLE_ANSWER in report.findings[-1].rationale
 
 
 def test_a_second_wrong_line_is_downgraded(tmp_path):

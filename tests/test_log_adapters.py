@@ -252,6 +252,25 @@ def test_the_order_of_the_lines_counts_when_the_clock_steps_back(tmp_path, befor
     assert (event.at <= ended) == bool(before)
 
 
+def test_a_stop_request_dated_after_the_window_by_the_clock_is_still_found(tmp_path):
+    ended = at("09:34:58.378")  # the state tool asks up to one second after the exit
+    lines = [EARLIER, request(at("09:35:01.4"), f"POST /v1.51/containers/{WORKER}/stop"), exited(at("09:34:58.398"), ended),
+             request(at("09:35:20"), f"POST /v1.51/containers/{WORKER}/stop")]
+
+    read = desktop(tmp_path, CONTAINER, lines).log_events("worker", START, ended + timedelta(seconds=1))
+
+    assert [(e.kind, e.at) for e in read.events] == [("stop_requested", ended)]
+    assert len(read.raw) == 2  # the last one is outside
+
+
+def test_a_signal_that_may_have_ended_it_rules_nothing_out(tmp_path):
+    lines = [EARLIER, request(at("09:10:00"), f"POST /v1.51/containers/{WORKER}/kill?signal=ABRT")]
+
+    read = desktop(tmp_path, CONTAINER, lines).log_events("worker", START, END)
+
+    assert (read.events, read.complete_since) == ([], None)
+
+
 def test_requests_to_an_earlier_container_of_the_same_name_are_not_this_ones(tmp_path):
     lines = [EARLIER, request(at("09:10:00"), f"POST /v1.51/containers/{WORKER}/kill")]
 

@@ -32,6 +32,8 @@ AT_THE_EXIT = timedelta(seconds=2)
 LOOK_BACK = timedelta(hours=1)
 # A log can write down a kill a moment after the exit. A request that came after the exit did not cause it.
 WRITTEN_LATE = timedelta(seconds=1)
+# The clock of a virtual machine can step back, so what came just before the exit can carry a later time.
+CLOCK_STEP = timedelta(seconds=10)
 REQUESTS = ("stop_requested", "kill_requested")
 
 SIGKILL_CODE = 137
@@ -60,13 +62,18 @@ class Ending:
     unknown: dict[ServiceFact, WhyOpen]  # empty once the exit is explained
 
 
+def by_signal(exit_code: int | None) -> bool:
+    """128 plus the signal's number, which is at most 64. A signal can come from outside, so an error in the log does not explain it."""
+    return exit_code is not None and 128 < exit_code <= 192
+
+
 def branches(exit_code: int | None) -> list[LogEventKind]:
-    """What could be behind this exit code. SIGKILL comes from outside, so an application's error does not explain it."""
+    """What could be behind this exit code."""
     if exit_code is None:
         return list(KINDS)
     if exit_code == SIGKILL_CODE:
         return [k for k in KINDS if k in HOST_EVENTS]
-    return [*REQUESTS, *(["app_error"] if exit_code else [])]
+    return [*REQUESTS, *(["app_error"] if exit_code and not by_signal(exit_code) else [])]
 
 
 def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: int | None, oom_flag: bool, answers: list[LogAnswer],
@@ -87,15 +94,17 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
     for e in sorted((e for a in answers for e in a.events), key=lambda e: e.at):
         if since(e.kind) <= e.at <= ended_at + (timedelta() if e.kind in REQUESTS else WRITTEN_LATE):
             seen[e.kind] = e.at
-        elif e.at < since(e.kind) and not (run_start and e.at < run_start):
+        elif e.at < since(e.kind) and not (run_start and e.at < run_start) or e.kind == "app_error" and ended_at < e.at <= ended_at + CLOCK_STEP:
             open_anyway.add(e.kind)
 
     def absent(kind: LogEventKind) -> bool:
         return kind not in seen and any(
             kind in a.covers and a.complete_since and a.complete_since <= since(kind) for a in answers if not a.why)
 
-    # a complete log without it at the exit, and something else that fits better: it was another process of the service
-    if oom_flag and absent("out_of_memory") and (seen or "out_of_memory" in open_anyway or exit_code != SIGKILL_CODE):
+    if exit_code not in (None, SIGKILL_CODE) or "kill_requested" in seen:
+        oom_flag = False  # the kernel kills with SIGKILL: it was another process of the service
+    # a complete log without it at the exit, and something else that fits better: the same
+    if oom_flag and absent("out_of_memory") and (seen or "out_of_memory" in open_anyway):
         oom_flag = False
         open_anyway.add("out_of_memory")
     ruled_out = [k for k in possible if absent(k) and k not in open_anyway]
@@ -105,8 +114,8 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
     else:
         by_request = "kill_requested" in seen
         stopped = "stop_requested" in seen
-        if "app_error" in seen and exit_code not in (0, 143) and ended_at - seen.get("stop_requested", ended_at) > USUAL_STOP:
-            stopped = False  # it may have ignored the request and failed later
+        if exit_code != 0 and ended_at - seen.get("stop_requested", ended_at) > USUAL_STOP:
+            stopped = False  # it may have ignored the request and ended for another reason; a forced stop leaves its own trace
 
     state = "exited"
     if ("force_killed" in seen and not running_again) or (stopped and exit_code not in (None, SIGKILL_CODE)):
@@ -119,7 +128,7 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
         state = "stopped"
     # An application also logs errors while it works, so one proves a crash only when nothing else can have ended it.
     # shortcut: after a restart the code is unknown, so an application that logs an error and then ends with 0 reads as crashed.
-    elif "app_error" in seen and exit_code not in (0, SIGKILL_CODE) and {*possible} == {"app_error", *ruled_out}:
+    elif "app_error" in seen and exit_code != 0 and not by_signal(exit_code) and {*possible} == {"app_error", *ruled_out}:
         state = "crashed"
 
     # the proof can lie in another trace than the one that is missing

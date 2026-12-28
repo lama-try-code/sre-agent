@@ -169,6 +169,48 @@ def test_a_stop_request_it_ignored_does_not_explain_a_later_crash():
     assert reading.data["state"] == "exited"
 
 
+@pytest.mark.parametrize(("exit_code", "requested", "logs"), [
+    (137, -240, EVERY_EVENT), (139, -240, EVERY_EVENT), (1, -240, HOST_EVENTS)])  # the last: the application's log is not connected
+def test_a_stop_request_it_ignored_for_minutes_explains_nothing(exit_code, requested, logs):
+    reading = read(state(exit_code=exit_code), log(event("stop_requested", requested), covers=logs))
+
+    assert reading.data["state"] == "exited" and reading.unknown
+
+
+def test_a_slow_stop_is_still_a_stop():
+    assert read(state(exit_code=0), log(event("stop_requested", -240))).data["state"] == "stopped"
+    assert read(state(exit_code=137), log(event("stop_requested", -240), event("force_killed"))).data["state"] == "stopped"
+
+
+@pytest.mark.parametrize("exit_code", [129, 134, 143])
+def test_an_error_does_not_make_an_exit_by_a_signal_a_crash(exit_code):
+    assert read(state(exit_code=exit_code), log(event("app_error"))).data["state"] == "exited"
+
+
+def test_an_exit_code_above_the_signals_can_be_a_crash():
+    assert read(state(exit_code=255), log(event("app_error"))).data["state"] == "crashed"
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_the_out_of_memory_flag_does_not_explain_an_exit_that_was_no_kill(exit_code):
+    reading = read(state(exit_code=exit_code, oom_killed=True))
+
+    assert reading.data["state"] == "exited" and reading.unknown
+
+
+def test_a_kill_that_was_seen_beats_the_out_of_memory_flag():
+    logged = log(event("kill_requested"), complete_since=ENDED + timedelta(minutes=5))
+
+    assert read(state("oom_killed", 137, oom_killed=True), logged).data["state"] == "killed"
+
+
+def test_an_error_dated_just_after_the_exit_is_not_ruled_out():
+    # both times come from a clock that can step back in between
+    reading = read(state(exit_code=1), log(event("app_error", 2.5)))
+
+    assert reading.data["state"] == "exited" and "app_error" not in reading.ruled_out
+
+
 def test_a_clock_that_rounds_does_not_take_the_new_run_for_the_one_that_ended():
     # the start time in the history can read up to a second early
     again = state("running", None, restart_count=1, started_at=(ENDED + timedelta(milliseconds=20)).isoformat())

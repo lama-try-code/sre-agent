@@ -290,6 +290,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 problem, holding = line_problem(finding, final_json(again).get("sign"), readable, board)
                 if not problem and not (finding.evidence_ids and finding.citation_ids):
                     problem = "it cited no Evidence or no Citation"
+            if again is None:
+                return downgraded(finding, NO_USABLE_ANSWER)
         if problem:
             return downgraded(finding, f"The Runbook line it relies on was refused: {problem}.")
         return finding.model_copy(update={"citation_ids": holding})

@@ -30,6 +30,7 @@ _REQUEST = re.compile(r">> (\S+) (\S+)")
 _ACTION = re.compile(r"(?:/v[\d.]+)?/containers/([^/]+)/(stop|restart|kill)")
 _SHORT_ID = re.compile(r"[0-9a-f]{4,64}")
 _JUST_AFTER = timedelta(milliseconds=1)
+_CLOCK_STEP = timedelta(seconds=10)  # more than the VM's clock steps back at once; 7 seconds was the most seen
 _LAG = timedelta(minutes=1)  # how far the newest line may be behind the time asked for
 _SAME_STOP = timedelta(seconds=5)  # between a stop request and the moment Docker's "using the force" line counts from
 
@@ -87,9 +88,9 @@ class DockerDesktopSource:
                     newest_request = max(newest_request or at, at)
                 if component == "dockerd" and (ended_at := exit_time(message, container)):
                     exits.append(((-number, i), ended_at))
-                if start <= at <= end and (events := _events(component, message, container, at)) is not None:
+                if start - _CLOCK_STEP <= at <= end + _CLOCK_STEP and (events := _events(component, message, container, at)) is not None:
                     found[line] = (-number, i), events
-                    unsure = unsure or not events and component == "apiproxy" and _maybe_names(message, container)
+                    unsure = unsure or not events and component == "apiproxy"
             if first is None:
                 if number < 0:
                     raise ValueError(f"{self.log.name} holds no line in the format of Docker Desktop's log")
@@ -102,10 +103,11 @@ class DockerDesktopSource:
         # inspect is itself a request, so a log that is still written, and still shows requests, has one from just now
         if newest_request is None or newest_request < end - _LAG or unsure:
             since = None
-        events = _without_repeats([e for place, line_events in found.values() for event in line_events
-                                   if start <= (e := _in_line_order(event, place, exits)).at <= end])
-        return LogRead(events, max(since, container.created) if since else None,
-                       [mask(line) for line, _ in sorted(found.items(), key=lambda item: item[1][0])])
+        # only now: a line dated outside the time asked for can belong inside it
+        inside = {line: (place, kept) for line, (place, events) in found.items()
+                  if (kept := [e for event in events if start <= (e := _in_line_order(event, place, exits)).at <= end]) or not events}
+        return LogRead(_without_repeats([e for _, kept in inside.values() for e in kept]), max(since, container.created) if since else None,
+                       [mask(line) for line, _ in sorted(inside.items(), key=lambda item: item[1][0])])
 
 
 def _in_line_order(event: LogEvent, place: tuple[int, int], exits: list[tuple[tuple[int, int], datetime]]) -> LogEvent:
@@ -153,7 +155,7 @@ def _request(message: str, container: Container, at: datetime) -> list[LogEvent]
         kind = "kill_requested"
     elif action[2] != "kill" or signal in ("TERM", "15", "INT", "2", "QUIT", "3"):  # a restart stops the container the same way first
         kind = "stop_requested"
-    else:  # HUP, USR1: a message to the application, not a request to end
+    else:  # HUP, USR1: a message to the application, which may still have ended it; the caller then rules nothing out
         return []
     return [LogEvent(kind=kind, at=at, detail=excerpt(message.removeprefix(">> ")))]
 

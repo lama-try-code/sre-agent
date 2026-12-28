@@ -8,11 +8,12 @@ from typing import Any
 from sre_agent.report import Citation, Evidence, Finding, split_words
 from sre_agent.tree import ENDED, SIGKILL_CODE
 
-# How Runbooks write a state, in split_words() form. Longest first, so "out of memory" is not cut short.
+# How Runbooks write a state or how a service ended, in split_words() form.
 _STATES = {"out of memory": "oom_killed", "oom killed": "oom_killed", "restarting": "restarting", "restarted": "restarting",
            "unhealthy": "unhealthy", "stopped": "stopped", "crashed": "crashed", "running": "running", "exited": "exited",
-           "killed": "killed", "paused": "paused"}
-_STATE = rf"({'|'.join(_STATES)})\b"
+           "killed": "killed", "paused": "paused", "up": "running", "not listed": "removed", "not known": "unknown",
+           "stopped by force": "force_killed", "host out of memory": "host_out_of_memory"}
+_STATE = rf"({'|'.join(sorted(_STATES, key=len, reverse=True))})\b"
 # "exit code 0", "Exited (137)", "exit status is 1 or 2"; not "exited 5 minutes ago", "exit code 1 to 127" or "exit code other than 0"
 _EXIT_CODE = re.compile(r"\bexit(?:ed|s)?(?: with)?(?: codes?| status)?(?: is| was| of)?[\s:=(]{1,3}"
                         r"(\d{1,3}(?:(?:,| or| and|,? or) ?\d{1,3})*)\b(?! ?(?:-|to\b|s\b|sec|min|hour|day|times))")
@@ -52,6 +53,8 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
         code = entries[-1].data["exit_code"] if entries else None
         if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and any(code in _codes(_plain(c.quote)) for c in readable if c.id in deciding):
             return f"that line is about any other exit code, but the section has a line for exit code {code}; choose that one", finding.citation_ids
+        if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and not _ended_by_itself(entries[-1] if entries else None):
+            return "that line is about a service that ended by itself, which the Evidence does not show", finding.citation_ids
         if deciding and not deciding & holding.keys():
             return "that line is not in the section that tells the causes apart; choose the line there that fits the Evidence", finding.citation_ids
     return None, list(holding)
@@ -63,9 +66,13 @@ def fitting_lines(service: str, readable: list[Citation], board: list[Evidence])
     entry = next((e for e in reversed(board) if e.args.get("service") == service and "exit_code" in e.data), None)
     listed = [line for c in readable if _sorts_by_exit_code(c) for block in re.split(r"\n\s*\n", c.quote) if _codes(_plain(block))
               for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)
-              and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and entry.data["exit_code"] in _codes(_plain(c.quote)))]
+              and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and (entry.data["exit_code"] in _codes(_plain(c.quote)) or not _ended_by_itself(entry)))]
     # one that names a state and is still here names the right one
     return [line.strip() for line in listed if _codes(_plain(line)) or _states(line) - {"exited"}] or [line.strip() for line in listed]
+
+
+def _ended_by_itself(entry: Evidence | None) -> bool:
+    return entry is None or not {"stopped", "killed", "oom_killed"} & entry.symptoms.keys()
 
 
 def _codes(text: str) -> set[int]:
@@ -75,7 +82,8 @@ def _codes(text: str) -> set[int]:
 def _states(line: str) -> set[str]:
     """Only a state the line is marked with is its sign; the same word in running text can mean anything ("not stopped")."""
     marked = [_plain(m) for m in re.findall(r"`([^`]+)`|\*\*(.+?)\*\*", line) for m in m if m] + re.findall(rf"\bstate(?: is|:|=)? {_STATE}", _plain(line))
-    return {_STATES[m.group(1)] for mark in marked if (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
+    # `up` alone is the name of a metric
+    return {_STATES[m.group(1)] for mark in marked if mark != "up" and (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
 
 
 def _sorts_by_exit_code(section: Citation) -> bool:

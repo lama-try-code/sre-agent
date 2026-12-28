@@ -25,6 +25,10 @@ from sre_agent.masking import EXCERPT_CHARS, excerpt, mask
     '{"Authorization": "Bearer hunter2"}',
     "sent bearer hunter2",
     'password="hunter2 cut off',
+    "DB_PASS=hunter2 worker starting",
+    '{"msg": "x", "pass": "hunter2"}',
+    "connecting to postgres://app:hun/hunter2@db:5432/orders",
+    "Cookie: session=hunter2; theme=dark",
 ])
 def test_a_secret_is_hidden(line):
     assert "hunter2" not in mask(line)
@@ -33,12 +37,13 @@ def test_a_secret_is_hidden(line):
 
 def test_keys_known_by_their_shape_are_hidden():
     # built here, so that no scanner takes this file for a leak
-    for key in ("AKIA" + "A1" * 8, "ghp_" + "a1" * 18, "eyJ" + "hbGci" + ".eyJzdWIi" + ".c2ln"):
+    for key in ("AKIA" + "A1" * 8, "ghp_" + "a1" * 18, "eyJ" + "hbGci" + ".eyJzdWIi" + ".c2ln", "sk_live_" + "a1" * 12, "xoxb-" + "a1" * 12, "glpat-" + "a1" * 10):
         assert mask(f"used {key} here") == "used *** here"
 
 
 def test_the_rest_of_the_line_stays():
     assert mask('{"password": "x", "level": "error"}') == '{"password": ***, "level": "error"}'
+    assert mask("bypass=1 compass: north") == "bypass=1 compass: north"
     assert mask("GET http://api:8000/orders?page=2 failed") == "GET http://api:8000/orders?page=2 failed"
 
 

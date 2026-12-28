@@ -28,10 +28,10 @@ from sre_agent.report import (
     WhyOpen,
 )
 from sre_agent.tree import (
+    CLOCK_STEP,
     ENDED,
     KINDS,
     LOOK_BACK,
-    WRITTEN_LATE,
     LogAnswer,
     compact_open,
     open_branch,
@@ -195,7 +195,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             if has_ended or came_back:
                 answers: list[LogAnswer] = []
                 if ended_at:
-                    answers, raw["logs"], problems = read_logs(service, ended_at - LOOK_BACK, ended_at + WRITTEN_LATE)
+                    answers, raw["logs"], problems = read_logs(service, ended_at - LOOK_BACK, ended_at + CLOCK_STEP)
                 # which run ended: the platform knows only the last start, the history the ones before
                 starts = [datetime.fromisoformat(s.started_at)] if s.started_at else []
                 if history and ended_at:  # its start times can read up to a second early, so the new run could pass for the old one
