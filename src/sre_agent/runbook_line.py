@@ -68,7 +68,7 @@ def fitting_lines(service: str, readable: list[Citation], board: list[Evidence])
               for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)
               and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and (entry.data["exit_code"] in _codes(_plain(c.quote)) or not _ended_by_itself(entry)))]
     # one that names a state and is still here names the right one
-    return [line.strip() for line in listed if _codes(_plain(line)) or _states(line) - {"exited"}] or [line.strip() for line in listed]
+    return [line.strip() for line in listed if _codes(_plain(line)) or _states(line, service) - {"exited"}] or [line.strip() for line in listed]
 
 
 def _ended_by_itself(entry: Evidence | None) -> bool:
@@ -79,11 +79,12 @@ def _codes(text: str) -> set[int]:
     return {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
 
 
-def _states(line: str) -> set[str]:
+def _states(line: str, service: str) -> set[str]:
     """Only a state the line is marked with is its sign; the same word in running text can mean anything ("not stopped")."""
     marked = [_plain(m) for m in re.findall(r"`([^`]+)`|\*\*(.+?)\*\*", line) for m in m if m] + re.findall(rf"\bstate(?: is|:|=)? {_STATE}", _plain(line))
+    sign = rf"(?:(?:the )?{re.escape(split_words(service))} (?:is |was |has )?)?{_STATE}"  # "The worker crashed" names one as well
     # `up` alone is the name of a metric
-    return {_STATES[m.group(1)] for mark in marked if mark != "up" and (m := re.match(_STATE, mark)) and not _OOM_FLAG.match(mark)}
+    return {_STATES[m.group(1)] for mark in marked if mark != "up" and (m := re.match(sign, mark)) and not _OOM_FLAG.match(mark)}
 
 
 def _sorts_by_exit_code(section: Citation) -> bool:
@@ -148,7 +149,7 @@ def _contradiction(line: str, entry: Evidence | None) -> str | None:
     flag = _OOM_FLAG.search(text)
     if flag and (flag.group(1) == "true") != ("oom_killed" in fits):
         return f"that line is about a service {'' if flag.group(1) == 'true' else 'not '}out of memory, which the Evidence does not show; choose the line that fits the Evidence"
-    named = _states(line)
+    named = _states(line, entry.args["service"])
     if flag:
         named.discard("oom_killed")
     if named and not named & fits:

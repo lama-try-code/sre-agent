@@ -129,6 +129,13 @@ def test_a_line_about_another_status_is_refused(sign):
     assert check(sign, STOPPED)
 
 
+@pytest.mark.parametrize("sign", ["**The `api` crashed:** save its log, then start it once.", "- `api crashed`: the error below it says why."])
+def test_a_state_after_the_name_of_the_service_is_its_sign_too(sign):
+    assert "crashed" in check(sign, STOPPED, quote=sign)
+    assert check(sign, CRASHED, quote=sign) is None
+    assert check("**The `api` was not stopped.**", CRASHED, quote="**The `api` was not stopped.**") is None
+
+
 def test_the_drafts_table_tells_a_stop_from_a_kill():
     draft = (Path(__file__).parent.parent / "sandbox/runbook-drafts/service-unreachable.md").read_text(encoding="utf-8")
     section = draft.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
