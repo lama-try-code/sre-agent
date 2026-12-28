@@ -95,7 +95,10 @@ def test_the_reason_names_what_is_unproven_or_missing():
 
 
 @pytest.mark.parametrize(("symptoms", "expected"), [
-    ({"stopped": "long before the Alert"}, "pass"), ({"stopped": "new"}, "evidence_missing"), ({}, "evidence_missing")])
+    ({"stopped": "long before the Alert"}, "pass"), ({"stopped": "new"}, "evidence_missing"), ({}, "evidence_missing"),
+    ({"stopped": "long before the Alert", "unhealthy": "unknown"}, "pass"),  # as read in the Sandbox: its health check failed at last
+    ({"stopped": "long before the Alert", "unhealthy": "new"}, "evidence_missing"),
+])
 def test_an_older_failure_must_be_reported_as_older_when_the_key_asks_for_it(symptoms, expected):
     key = AnswerKey.model_validate({"root_cause": {"service": "api", "state": "stopped"}, "reported_older": ["worker"],
                                     "required_evidence": [{"tool": "service_status", "service": "api", "symptom": "stopped"}]})

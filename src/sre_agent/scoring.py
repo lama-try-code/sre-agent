@@ -136,7 +136,7 @@ def score_report(answer: AnswerKey, report: TriageReport) -> Score:
     if missing:
         return Score("evidence_missing", f"right Root Cause, but the Gate result does not cite: {', '.join(missing)}")
     not_older = [s for s in answer.reported_older if not any(
-        e.args.get("service") == s and e.symptoms and set(e.symptoms.values()) == {"long before the Alert"} for e in report.evidence)]
+        e.args.get("service") == s and "long before the Alert" in e.symptoms.values() and "new" not in e.symptoms.values() for e in report.evidence)]
     if not_older:
         return Score("evidence_missing", f"right Root Cause, but not reported as an older failure: {', '.join(not_older)}")
     return Score("pass", "right Root Cause, passed by the Gate, with all required Evidence")
