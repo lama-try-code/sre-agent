@@ -70,11 +70,11 @@ docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}
 docker compose -f sandbox/docker-compose.yml logs --tail 50 worker
 ```
 
-The exit code tells you where to look next, not what happened:
+The number in brackets in `ps -a`, the first field here, tells you where to look next, not what happened:
 
-- **0**: the process ended in an orderly way. Look for a stop request in Docker's log. Without one, it may have ended by itself.
-- **137**: the process was killed (signal 9). The number does not say by whom. Go through the table below.
-- **Any other number**: look for an error at the end of its own log. Without one, the cause is still open.
+- `Exited (0)`: the process ended in an orderly way. Look for a stop request in Docker's log. Without one, it may have ended by itself.
+- `Exited (137)`: the process was killed (signal 9). The number does not say by whom. Go through the table below.
+- Any other number: look for an error at the end of its own log. Without one, the cause is still open.
 
 `true` in the second field means the container ran out of memory. `false` does not rule that out once it has been restarted.
 
@@ -96,7 +96,7 @@ Compare the times with the moment it exited. Each request shows twice, when it c
 
 | Line in the log | What it shows | What it rules out |
 |---|---|---|
-| `POST .../stop`, and no line about force | asked to stop, and it did in time | a kill, out of memory |
+| `POST .../stop`, and none of the lines below | asked to stop, and it did in time | a kill, out of memory |
 | `POST .../stop`, then `failed to exit within 10s of signal 15 - using the force` | asked to stop, too slow, ended by force | out of memory, a direct kill |
 | `POST .../kill` | killed directly | out of memory, a slow stop |
 | `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | the container reached its own memory limit | a stop or kill by a person |
