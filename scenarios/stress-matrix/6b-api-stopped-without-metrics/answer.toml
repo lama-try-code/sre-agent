@@ -1,0 +1,14 @@
+# The host's logs prove that the api was asked to stop. Without a history there is no state from before the Alert to
+# compare with, so nothing shows that the stop is new, and there is no Root Cause.
+[without_root_cause.confirmed]
+must = [
+    { service = "api", what = "stopped" },
+    { service = "api", what = "stop_requested" },
+    { service = "worker", what = "running" },
+]
+
+[without_root_cause.ruled_out]
+must = [{ service = "api", what = "kill_requested" }]
+
+[without_root_cause.unknown]
+must = [{ service = "api", what = "began" }]

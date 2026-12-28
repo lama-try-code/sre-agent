@@ -1,0 +1,9 @@
+# The api was asked to stop and ended in time (exit code 0). Who asked, and why, is not in the data.
+[root_cause]
+service = "api"
+state = "stopped"
+
+[[required_evidence]]
+tool = "service_status"
+service = "api"
+symptom = "stopped"

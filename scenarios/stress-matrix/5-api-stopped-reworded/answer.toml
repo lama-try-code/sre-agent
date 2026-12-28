@@ -1,0 +1,9 @@
+# The same Fault as situation 1; only the Alerts are worded differently.
+[root_cause]
+service = "api"
+state = "stopped"
+
+[[required_evidence]]
+tool = "service_status"
+service = "api"
+symptom = "stopped"

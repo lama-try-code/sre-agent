@@ -1,0 +1,12 @@
+# The api stopped just before the Alert. The worker had stopped long before it, so it does not explain the Alert,
+# but the report has to show it as an older failure.
+reported_older = ["worker"]
+
+[root_cause]
+service = "api"
+state = "stopped"
+
+[[required_evidence]]
+tool = "service_status"
+service = "api"
+symptom = "stopped"
