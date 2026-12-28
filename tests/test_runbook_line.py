@@ -1,0 +1,134 @@
+"""The Runbook line behind a Knowledge Verdict exists and fits the Evidence (#31)."""
+
+import json
+from pathlib import Path
+
+import pytest
+import test_infra_adapters as fx
+from fake_logs import log_of
+from fake_model import ask, done, scripted
+from langchain_core.messages import AIMessage
+
+from sre_agent.alert import alert_from_text
+from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.report import Citation, Evidence, Finding
+from sre_agent.runbook_line import line_problem
+from sre_agent.triage import TriageConfig, triage
+
+RUNBOOK = (Path(__file__).parent.parent / "sandbox/runbooks/service-unreachable.md").read_text(encoding="utf-8")
+SECTION = RUNBOOK.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
+ORDERLY = "`Exited (0)`: it shut down in an orderly way, usually because it was asked to."
+FORCED = "`Exited (137)`: it was killed by force."
+LOOP = "**Restarting.** It starts and fails again and again."
+
+
+def evidence(state, exit_code, **data):
+    return Evidence(id="E1", specialist="infra", tool="service_status", args={"service": "api"}, timestamp=fx.ALERT_START, observed_at=fx.ALERT_START,
+                    data={"state": state, "exit_code": exit_code} | data, symptoms={data.get("ended_as", state): "new"})
+
+
+STOPPED, FORCE_STOPPED, OOM = evidence("stopped", 0), evidence("stopped", 137), evidence("oom_killed", 137)
+CRASHED, LOOPING = evidence("crashed", 1), evidence("restarting", None, ended_as="crashed")
+
+
+def check(sign, board, quote=SECTION, verdict="supported", claimed=None):
+    claim = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change=claimed or next(iter(board.symptoms)), verdict=verdict,
+                    evidence_ids=["E1"], citation_ids=["C1"], rationale="")
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=quote)
+    return line_problem(claim, sign, [section], [board])[0]
+
+
+@pytest.mark.parametrize(("sign", "board"), [
+    (ORDERLY, STOPPED),
+    ("Exited (0): it shut down in an orderly way", STOPPED),  # without Markdown, not the whole line
+    ("- **`EXITED (0)`:**  it shut\n down in an orderly way", STOPPED),
+    ('"Exited (0)"', STOPPED),
+    (FORCED, FORCE_STOPPED), (FORCED, OOM),
+    (LOOP, LOOPING), ("2. Restarting. It starts and fails again and again.", LOOPING),
+    ("Any other number: the program failed by itself.", CRASHED),
+    ("A crash ends with a stack trace.", CRASHED),  # free text: no code or state to compare
+])
+def test_a_line_that_is_there_and_fits_is_accepted(sign, board):
+    assert check(sign, board) is None
+
+
+@pytest.mark.parametrize(("sign", "board", "reason"), [
+    (FORCED, LOOPING, "no exit code"),  # the case in #31
+    (FORCED, CRASHED, "exit code 1"),
+    ("it was killed by force", STOPPED, "exit code 137"),  # the code is in the rest of the line
+    (ORDERLY, FORCE_STOPPED, "exit code 137"),
+    (LOOP, STOPPED, "restarting"),
+    ("Exited (137): out of memory", OOM, "not in a section"),  # reworded
+    ("No Precedent", STOPPED, "not in a section"),
+    ("the", STOPPED, "several lines"),
+    (None, STOPPED, "missing"), ("", STOPPED, "missing"), ({"line": 1}, STOPPED, "missing"),
+])
+def test_a_line_that_is_not_there_or_does_not_fit_is_refused(sign, board, reason):
+    assert reason in check(sign, board)
+
+
+@pytest.mark.parametrize(("line", "board", "fits"), [
+    ("The container state is `stopped` with exit code 0.", STOPPED, True),
+    ("The container state is stopped.", CRASHED, False),
+    ("`exit_code` is 1 or 2: a bad setting.", CRASHED, True),
+    ("Exit codes 125, 126 and 127: it never started.", CRASHED, False),
+    ("It exited 5 minutes ago and was not stopped by a person.", CRASHED, True),
+    ("An exit code other than 0 means it failed.", CRASHED, True),
+    ("Exit code 1 to 127: the program chose it.", CRASHED, True),
+    ("`OOMKilled=true`: the container ran out of memory.", FORCE_STOPPED, False),
+    ("`OOMKilled=true`: the container ran out of memory.", OOM, True),
+    ("Exit code 137 and `OOMKilled` is `false`: someone ended it.", FORCE_STOPPED, True),
+    ("Exit code 137 and `OOMKilled` is `false`: someone ended it.", OOM, False),
+    ("**Out of memory:** find what grew.", OOM, True),
+    ("**Crashed:** save the log first.", STOPPED, False),
+    ("`up` is 0 and `docker compose stop` was run.", STOPPED, True),
+])
+def test_the_sign_of_a_line_is_read_however_it_is_written(line, board, fits):
+    assert (check(line, board, quote=line) is None) == fits
+
+
+def test_a_wrong_line_cannot_refute_a_state_the_evidence_shows_but_can_refute_another():
+    assert "no exit code" in check(FORCED, LOOPING, verdict="refuted")
+    assert check(ORDERLY, STOPPED, verdict="refuted") is None
+    assert check(FORCED, STOPPED, verdict="refuted", claimed="oom_killed") is None
+
+
+def run(tmp_path, *answers):
+    (tmp_path / "r.md").write_text(RUNBOOK, encoding="utf-8")
+    load_runbooks(tmp_path / "kb.db", tmp_path / "r.md", "Lam Do")
+    docker = fx.docker("docker_inspect_api_stopped.json")
+    sources = {"docker": docker, "prometheus": fx.was_up(), "logs": log_of(docker), "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
+
+    def reply(**data):
+        return AIMessage(content=json.dumps({"verdict": "supported", "evidence_ids": ["E1"], "rationale": ""} | data))
+
+    def call(name, **args):
+        return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
+
+    troubleshooting = 2 + RUNBOOK.split("## Troubleshooting")[0].count("\n## ")  # the title and its text are the first section
+    model = scripted(ask("infra", "api stopped", "c1"), reply(), call("search_knowledge_base", query="orderly shutdown"),
+                     call("read_document", section=troubleshooting), *(reply(**a) for a in answers), done())
+    alert = alert_from_text("api down").model_copy(update={"starts_at": fx.ALERT_START})
+    return triage([alert], TriageConfig(), model=model, adapters=sources)
+
+
+def test_a_refused_line_is_tried_once_more_and_the_reason_is_in_the_report(tmp_path):
+    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, {"sign": ORDERLY, "citation_ids": ["C6"]})
+
+    assert report.root_cause == "api stopped"
+    assert any("refused the Runbook line" in p and "exit code 137" in p for p in report.model_problems)
+
+
+def test_a_second_wrong_line_is_downgraded(tmp_path):
+    report = run(tmp_path, *[{"sign": FORCED, "citation_ids": ["C6"]}] * 2)
+
+    assert report.root_cause is None
+    assert report.findings[-1].verdict == "inconclusive" and "refused" in report.findings[-1].rationale
+
+
+def test_the_citation_is_the_section_that_holds_the_line(tmp_path):
+    report = run(tmp_path, {"sign": ORDERLY, "citation_ids": ["C1"]})
+
+    assert report.root_cause == "api stopped"
+    [c] = report.citations
+    assert c.heading.endswith("Troubleshooting") and report.gate[0].citation_ids == [c.id]

@@ -32,6 +32,7 @@ from sre_agent.knowledge import (
     check_knowledge_base,
 )
 from sre_agent.report import Citation, Evidence, Finding, TriageReport, WhyOpen
+from sre_agent.runbook_line import line_problem
 from sre_agent.tree import ENDED, UNEXPLAINED, without_root_cause
 
 
@@ -242,6 +243,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 finding = downgraded(finding, "No Evidence was cited.")
             elif specialist == "knowledge" and not finding.citation_ids:
                 finding = downgraded(finding, "No Citation read for this Hypothesis was cited.")
+        if specialist == "knowledge" and finding.verdict != "inconclusive":
+            finding = with_checked_line(finding, reply, messages, [c for c in citations if c.id in citable], board)
         if finding.verdict == "supported":
             shown = [e for i in finding.evidence_ids if (e := entries[i]).symptoms and e.args["service"] == asked.service]
             onset = onset_on(board, asked)
@@ -259,6 +262,28 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         if NO_PRECEDENT in results and not any(r.startswith(("[", "{")) for r in results) and not finding.rationale.startswith("No Precedent"):
             finding = finding.model_copy(update={"rationale": f"No Precedent. {finding.rationale}"})
         return finding
+
+    def with_checked_line(finding: Finding, reply: AIMessage, messages: list[AnyMessage], readable: list[Citation], board: list[Evidence]) -> Finding:
+        """The Finding, citing the section that holds the Runbook line it relies on. A line that is not there or does not
+        fit the Evidence is refused with the reason, and the Specialist may answer once more."""
+        problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board)
+        if problem and not out_of_time():
+            problems.append(f"knowledge: refused the Runbook line: {problem}")
+            retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.")]
+            ids = {e.id for e in board}
+            again = ask_model("knowledge", model, retry, set(), lambda r: read_finding(finding, r, set(), set()) is not None)
+            second = again and read_finding(finding, again, ids, {c.id for c in readable})
+            # one more try, not a way around the checks its first answer passed
+            if second and cited_ids(again) <= ids | {c.id for c in readable}:
+                if second.verdict == "inconclusive":
+                    return second
+                finding = second
+                problem, holding = line_problem(finding, final_json(again).get("sign"), readable, board)
+                if not problem and not (finding.evidence_ids and finding.citation_ids):
+                    problem = "it cited no Evidence or no Citation"
+        if problem:
+            return downgraded(finding, f"The Runbook line it relies on was refused: {problem}.")
+        return finding.model_copy(update={"citation_ids": holding})
 
     def record_tool_call(specialist: str, tools_by_name: dict[str, StructuredTool], call: dict, board: list[Evidence],
                          citations: list[Citation], raw: dict[str, Any]) -> str:
