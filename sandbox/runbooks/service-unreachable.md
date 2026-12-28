@@ -1,6 +1,6 @@
 # Service unreachable
 
-Owner: Claude, who keeps it up to date. Last reviewed: 2026-12-27, Lam Do.
+Owner: Claude, who keeps it up to date. Last reviewed: 2026-12-28, Lam Do. Review by: 2027-03-28 (90 days, our own choice, no standard behind it).
 
 ## Overview
 
@@ -8,10 +8,10 @@ The Alert fires when a Sandbox service (`api` or `worker`) stops answering. It s
 
 Common causes, all of which look the same from outside:
 
-- someone stopped the container, on purpose or by mistake
+- someone stopped or killed the container, on purpose or by mistake
 - the process crashed
-- the kernel killed it because memory ran out
-- it keeps restarting because something it needs at startup is missing
+- the kernel killed it, because the container or the whole host ran out of memory
+- it keeps restarting because something it needs is missing
 - it is still running but hangs, or the network path to it is broken
 
 Planned maintenance also fires this Alert. Ask before you start anything again.
@@ -24,65 +24,100 @@ Planned maintenance also fires this Alert. Ask before you start anything again.
 
 ## Verification
 
-Ask the service itself:
-
-```
-curl -i http://127.0.0.1:8000/healthz
-```
-
-`200` with `{"status":"ok"}` means the `api` answers now: the Alert is old, or the problem comes and goes. A refused connection means nothing is listening. A timeout means something is listening but stuck.
-
-The health check does not test the database. If it passes while orders fail, this is a different problem from the one described here.
-
-Then see what every container is doing:
+See what every container is doing:
 
 ```
 docker compose -f sandbox/docker-compose.yml ps -a
 ```
 
-## Recent changes
+`Up ... (healthy)` means it answered its own health check not long ago. Docker says `unhealthy` only after 20 failed checks in a row, at least a minute, so a service that just began to hang still shows `healthy`. Do not stop here: ask the `api` from outside:
 
-Look for a change shortly before the service went away:
+```
+curl -i http://127.0.0.1:8000/healthz
+```
+
+`200` with `{"status":"ok"}` rules out a broken path to the `api`. A refused connection means nothing is listening. A timeout means something is listening but stuck. The `worker` has no published port; ask it from inside:
+
+```
+docker compose -f sandbox/docker-compose.yml exec worker python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8001/metrics').status)"
+```
+
+`200` is good. Neither check tests Postgres or Redis.
+
+## Recent changes
 
 ```
 git log --since="1 day ago" --oneline -- sandbox
-docker events --since 1h --until 0s --filter container=sre-sandbox-api-1 --filter type=container --filter event=kill --filter event=die --filter event=oom --filter event=start
 ```
 
-If a change to `sandbox/` lines up with the start, go back to the last good commit for that folder and run `make up`. Do this before looking for the exact cause if users are affected.
+If a change lines up with the start, go back to the last good commit for that folder and run `make up`. Do this before looking for the exact cause if users are affected.
 
 ## Troubleshooting
 
-Start with the status column of `ps -a` for the service.
+In the commands, replace `<service>` with the one you are checking. Start with its status in `ps -a`.
 
-1. **Up, but the service does not answer.** The process hangs or the network path is broken. Run the health check from inside with `docker exec`. If it works inside but not outside, check the published port.
-2. **Restarting.** It starts and fails again and again. Read the last lines of its log. An error about connecting to Postgres or Redis means the dependency is the problem: check that container first.
-3. **Exited.** The number in brackets is how the process ended. It narrows the cause but does not prove it:
-   - `Exited (0)`: it shut down in an orderly way, usually because it was asked to. Look in the events for a `kill` with signal 15 just before the end, and ask who sent it.
-   - `Exited (137)`: it was killed by force. Either memory ran out, or a stop took too long and Docker gave up waiting. `docker inspect` tells them apart under `OOMKilled`.
-   - Any other number: the program failed by itself. The log should end with an error.
+1. **Up, but it does not answer.** The process hangs or the path to it is broken. `(Paused)` means someone froze it. If the check works inside but not outside, look at the published port.
+2. **Restarting.** It starts and fails again and again. Read the end of its log. An error about reaching Postgres or Redis points there: check that container first.
+3. **Exited.** Follow the steps below.
 4. **Not listed.** The container was removed, not stopped. Find out who ran `down`.
 
-Read the log up to the moment it ended:
+### It exited: find out what ended it
+
+Save the readings before you start it again: a restart clears the memory flag.
 
 ```
-docker compose -f sandbox/docker-compose.yml logs --tail 50 api
+docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}}' sre-sandbox-<service>-1
+docker compose -f sandbox/docker-compose.yml logs --tail 50 <service>
 ```
 
-An orderly shutdown ends with a shutdown message. A crash ends with a stack trace. A log that just stops in the middle of normal work points to a forced kill.
+The number in brackets in `ps -a`, the first field here, tells you where to look next, not what happened:
 
-A failed health check on a container that is not running tells you nothing new.
+- `Exited (0)`: the process ended in an orderly way. Look for a stop request in Docker's log. Without one, it may have ended by itself.
+- `Exited (137)`: the process was killed (signal 9). The number does not say by whom. Go through the table below.
+- Any other number: look for an error at the end of its own log. Without one, the cause is still open.
+
+`true` in the second field means the container ran out of memory. `false` does not rule that out once it has been restarted.
+
+Docker's log shows who ended it. On Docker Desktop for Windows, in PowerShell:
+
+```
+$id = docker inspect -f '{{.Id}}' sre-sandbox-<service>-1
+Select-String -Path "$env:LOCALAPPDATA\Docker\log\vm\init.log*" -Pattern "POST .*($id|sre-sandbox-<service>-1)/(stop|kill|restart)|using the force.*$id|oom-kill:.*$id" | Select-Object -ExpandProperty Line | Sort-Object
+```
+
+On a Linux host (not tried yet with Docker's own log there, which may leave out the `POST` lines):
+
+```
+journalctl -u docker --since "2 hours ago" | grep "using the force"
+journalctl -k --since "2 hours ago" | grep -E "oom-kill|Killed process"
+```
+
+Compare the times with the moment it exited. Each request shows twice, when it came in (`>>`) and when it was done (`<<`), and the number of seconds can differ:
+
+| Line in the log | What it shows | What it rules out |
+|---|---|---|
+| `POST .../stop`, and none of the lines below | **stopped**: it was asked to, and did in time | a kill, out of memory |
+| `POST .../stop`, then `failed to exit within 10s of signal 15 - using the force` | **stopped by force**: it was asked to, but was too slow | out of memory, a direct kill |
+| `POST .../kill`, alone or with `?signal=SIGKILL` | **killed** directly | out of memory, a slow stop |
+| `oom-kill:constraint=CONSTRAINT_MEMCG` with its container id | **out of memory**: the container reached its own limit | a stop or kill by a person |
+| `oom-kill:constraint=CONSTRAINT_NONE` | **host out of memory** | the container's own limit |
+| `POST .../restart` | it was asked to stop and start again, so it should be running | nothing |
+| none of these, and the log goes back far enough | **not known** | nothing |
+
+These logs show the request, not the person. Ask who sent it. In the last case, write down what you checked and escalate; do not pick the likeliest cause.
+
+`docker events` is no substitute: Docker keeps only the last 256 or so events, and health checks fill that in about a minute.
 
 ## Possible resolutions
 
-- **Stopped by mistake:** `docker compose -f sandbox/docker-compose.yml start api`.
+- **Stopped or killed by mistake:** `docker compose -f sandbox/docker-compose.yml start <service>`.
 - **Stopped for maintenance:** leave it, and tell the person who raised the Alert.
 - **Crashed:** save the log first, then start it once. If it fails again, roll back the last change instead of restarting it repeatedly.
 - **Out of memory:** starting it again only buys time. Find what grew before raising a limit.
-- **Missing dependency:** bring Postgres or Redis back. The service recovers by itself on its next restart.
+- **Missing dependency:** bring Postgres or Redis back. The service recovers by itself.
 - **Hanging:** save the log, then restart the container.
 
-It is fixed when the health check answers `200`, `ps -a` shows `healthy`, and new `order done` lines appear in the `worker` log. Check again after five minutes.
+It is fixed when `ps -a` shows `healthy` and new `order done` lines appear in the `worker` log. Check again after five minutes.
 
 ## Escalation
 

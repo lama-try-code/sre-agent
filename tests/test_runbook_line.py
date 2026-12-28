@@ -15,7 +15,7 @@ from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding
 from sre_agent.runbook_line import fitting_lines, line_problem
 from sre_agent.triage import TriageConfig, triage
 
-RUNBOOK = (Path(__file__).parent.parent / "sandbox/runbooks/service-unreachable.md").read_text(encoding="utf-8")
+RUNBOOK = (Path(__file__).parent / "fixtures/runbook_service_unreachable.md").read_text(encoding="utf-8")  # an earlier version, so that a new one does not change these tests
 SECTION = RUNBOOK.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
 ORDERLY = "`Exited (0)`: it shut down in an orderly way, usually because it was asked to."
 FORCED = "`Exited (137)`: it was killed by force."
@@ -136,9 +136,9 @@ def test_a_state_after_the_name_of_the_service_is_its_sign_too(sign):
     assert check("**The `api` was not stopped.**", CRASHED, quote="**The `api` was not stopped.**") is None
 
 
-def test_the_drafts_table_tells_a_stop_from_a_kill():
-    draft = (Path(__file__).parent.parent / "sandbox/runbook-drafts/service-unreachable.md").read_text(encoding="utf-8")
-    section = draft.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
+def test_the_runbooks_table_tells_a_stop_from_a_kill():
+    runbook = (Path(__file__).parent.parent / "sandbox/runbooks/service-unreachable.md").read_text(encoding="utf-8")
+    section = runbook.split("## Troubleshooting\n\n")[1].split("\n## ")[0]
     rows = {name: next(line for line in section.splitlines() if start in line) for name, start in (
         ("stop", "none of the lines below"), ("force", "then `failed to exit"), ("host", "CONSTRAINT_NONE"), ("open", "none of these"), ("kill", "**killed** directly"), ("memory", "CONSTRAINT_MEMCG`"))}
 

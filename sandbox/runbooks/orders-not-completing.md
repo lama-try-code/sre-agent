@@ -1,6 +1,6 @@
 # Orders not completing
 
-Owner: Claude, who keeps it up to date. Last reviewed: not reviewed yet. Review by: 90 days after the review (our own choice, no standard behind it).
+Owner: Claude, who keeps it up to date. Last reviewed: 2026-12-28, Lam Do. Review by: 2027-03-28 (90 days, our own choice, no standard behind it).
 
 ## Overview
 
@@ -85,7 +85,7 @@ Follow an order from the start of its way to the end.
 
 ## Possible resolutions
 
-- **A part is not running, or hangs:** see the Runbook "Service unreachable", first Troubleshooting, then Possible resolutions. Once the `worker` runs again, it takes the waiting orders from the queue, about two a second.
+- **A part is not running, or hangs:** see the Runbook "Service unreachable", first Troubleshooting, then Possible resolutions. Waiting orders are then taken from the queue, about two a second.
 - **Redis or Postgres is down:** bring it back first. The `api` and the `worker` recover by themselves.
 - **The `worker` is too slow:** find out what changed: more orders, or slower ones. Restarting does not help.
 - **Orders left behind as `queued` with an empty queue:** write down their ids and escalate. Do not change the table by hand.
