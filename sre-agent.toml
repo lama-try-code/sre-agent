@@ -28,6 +28,22 @@ containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
 url = "http://127.0.0.1:19090"
 jobs = { api = "api", worker = "worker" }
 
+# The host's own log: it shows why a container ended, which its exit code does not. Without one, a service that ended is
+# reported without a Root Cause. This one is for Docker Desktop on Windows; it is read, never changed.
+[sources.docker_desktop_log]
+path = '%LOCALAPPDATA%\Docker\log\vm\init.log'
+containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
+
+# On a Linux host use this one instead. The user must be allowed to read the system journal (group systemd-journal or adm).
+# It is tested with recorded data only. Docker writes no reason there for a clean stop or a direct kill, so those stay unexplained.
+# [sources.journald]
+# containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
+
+# The applications' own logs.
+[sources.loki]
+url = "http://127.0.0.1:13100"
+services = { api = "api", worker = "worker" }
+
 # Filled by `sre-agent kb load sandbox/runbooks --reviewer "<who vetted them>"`. To drop a deleted Runbook,
 # delete knowledge.db and load again.
 [sources.knowledge_base]

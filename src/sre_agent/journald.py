@@ -10,7 +10,7 @@ event is made of it; the line is kept in raw for people."""
 
 import json
 import re
-import subprocess  # noqa: TID251  # a source adapter, as ADR-0004 allows; pyproject.toml does not list it yet
+import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta

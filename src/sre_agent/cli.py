@@ -2,13 +2,17 @@
 
 import argparse
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
 
 from sre_agent.alert import alert_from_text, alerts_from_alertmanager
 from sre_agent.docker import DockerSource
+from sre_agent.docker_desktop import DockerDesktopSource
+from sre_agent.journald import JournaldSource
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.loki import LokiSource
 from sre_agent.model import build_chat_model
 from sre_agent.prometheus import PrometheusSource
 from sre_agent.triage import TriageConfig, triage
@@ -87,6 +91,14 @@ def build_adapters(sources: dict) -> dict:
         adapters["docker"] = DockerSource(sources["docker"]["containers"])
     if "prometheus" in sources:
         adapters["prometheus"] = PrometheusSource(sources["prometheus"]["url"], sources["prometheus"]["jobs"])
+    inspect = DockerSource({}).inspect  # the log sources recognise a container by its id
+    if "docker_desktop_log" in sources:
+        log = Path(os.path.expandvars(sources["docker_desktop_log"]["path"]))
+        adapters["docker_desktop_log"] = DockerDesktopSource(log, sources["docker_desktop_log"]["containers"], inspect)
+    if "journald" in sources:
+        adapters["journald"] = JournaldSource(sources["journald"]["containers"], inspect)
+    if "loki" in sources:
+        adapters["loki"] = LokiSource(sources["loki"]["url"], sources["loki"]["services"])
     if "knowledge_base" in sources:
         path = Path(sources["knowledge_base"]["path"])
         if path.exists():
