@@ -61,7 +61,7 @@ services:
     image: grafana/loki:3.5.0
     command: ["-config.file=/etc/loki/local-config.yaml"]
     volumes: ["loki:/loki"]
-    ports: ["127.0.0.1:3100:3100"]  # loopback only: no auth on the sandbox
+    ports: ["127.0.0.1:13100:3100"]  # loopback only: no auth on the sandbox; Windows may reserve 3100
 
   alloy:
     image: grafana/alloy:v1.10.0
