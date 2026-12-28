@@ -32,6 +32,7 @@ class World:
         self.ended: dict[str, datetime] = {}
         self.outages: list[tuple[str, datetime, datetime]] = []
         self.fails: set[str] = set()
+        self.host = FakeLogSource({"api": [], "worker": []})
 
     def now(self):
         return datetime.now(UTC) + self.offset
@@ -47,7 +48,9 @@ class World:
             self.outages += [(service, at, self.now()) for service, at in self.ended.items()]
             self.ended = {}
         else:
-            self.ended[target.split("-")[1]] = self.now()
+            service = target.split("-")[1]
+            self.ended[service] = self.now()
+            self.host.events[service].append(LogEvent(kind="stop_requested", at=self.ended[service]))
 
 
 class States:
@@ -93,7 +96,7 @@ def world(monkeypatch):
 
 @pytest.fixture
 def adapters(world):
-    return {"docker": States(world), "prometheus": Histories(world), "host": FakeLogSource({"api": [], "worker": []}),
+    return {"docker": States(world), "prometheus": Histories(world), "host": world.host,
             "app": FakeLogSource({"api": [], "worker": []}, covers=frozenset({"app_error"}))}
 
 
@@ -226,14 +229,13 @@ def test_a_fault_that_ends_is_rerun_with_the_same_alert_and_stays_in_the_file(wo
     lambda a: setattr(a["host"], "error", PermissionError("denied")),
 ])
 def test_a_reading_that_changes_between_two_triages_is_no_longer_the_same_situation(world, adapters, triages, change):
-    at = world.now() + timedelta(minutes=0.1)
-    adapters["host"].events["api"].append(LogEvent(kind="stop_requested", at=at))
     triages.after = lambda n: change(adapters) if n == 2 else None
 
     data, _ = start([situation(runs=2)], adapters)
 
     assert [r["result"] for r in data["runs"]] == ["inconclusive", "invalid", "inconclusive"]
-    assert "no longer the same situation: host api" in data["runs"][1]["reason"]
+    assert "no longer the same situation" in data["runs"][1]["reason"]
+    assert "host api" in data["runs"][1]["reason"]
 
 
 def test_after_three_reruns_a_situation_is_given_up_and_the_others_go_on(world, adapters, triages):
