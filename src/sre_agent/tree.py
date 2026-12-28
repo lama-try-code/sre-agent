@@ -1,0 +1,158 @@
+"""The diagnostic tree (ADR-0003): why a service ended, worked out from what the logs say about that one exit.
+
+An exit code is a clue, never a conclusion: a stop that timed out, a direct kill and a host without memory all give 137.
+Code reads the logs, decides what they prove and names the branches still open; the model only sees the result."""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, get_args
+
+from sre_agent.report import (
+    HOST_EVENTS,
+    Confirmed,
+    Evidence,
+    LogEvent,
+    LogEventKind,
+    OpenBranch,
+    RuledOut,
+    ServiceFact,
+    WhyOpen,
+    WithoutRootCause,
+)
+
+# How long before the exit an event can lie and still belong to it. A stop leaves the service time to end by itself:
+# often 10 or 30 seconds, sometimes minutes. A kill ends it at once. The kernel may have killed only a child process, so
+# running out of memory explains an exit only right at it.
+STOP_GRACE = timedelta(minutes=5)
+JUST_BEFORE = timedelta(seconds=10)
+AT_THE_EXIT = timedelta(seconds=2)
+# A log can write down a kill a moment after the exit. A request that came after the exit did not cause it.
+WRITTEN_LATE = timedelta(seconds=1)
+REQUESTS = ("stop_requested", "kill_requested")
+
+SIGKILL_CODE = 137
+# How a service can have ended, the one that says nothing about why last.
+ENDED = ("stopped", "killed", "crashed", "oom_killed", "exited")
+# It ended or came back, and why is not said: worth testing as a Hypothesis, never a Root Cause.
+UNEXPLAINED = ("exited", "restarted")
+KINDS: tuple[LogEventKind, ...] = get_args(LogEventKind)
+
+
+@dataclass(frozen=True)
+class LogAnswer:
+    """What one log said about the time around an exit, or why it could not be read."""
+
+    covers: frozenset[LogEventKind]  # limits only what an absent event proves: one that is there counts whatever its kind
+    events: list[LogEvent] = field(default_factory=list)
+    complete_since: datetime | None = None
+    why: WhyOpen | None = None  # set when it was not read
+
+
+@dataclass(frozen=True)
+class Ending:
+    state: str  # one of ENDED
+    seen: dict[LogEventKind, datetime]  # the events that belong to this exit
+    ruled_out: list[LogEventKind]
+    unknown: dict[ServiceFact, WhyOpen]  # empty once the exit is explained
+
+
+def branches(exit_code: int | None) -> list[LogEventKind]:
+    """What could be behind this exit code. SIGKILL comes from outside, so an application's error does not explain it."""
+    if exit_code is None:
+        return list(KINDS)
+    if exit_code == SIGKILL_CODE:
+        return [k for k in KINDS if k in HOST_EVENTS]
+    return [*REQUESTS, *(["app_error"] if exit_code else [])]
+
+
+def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: int | None, oom_flag: bool, answers: list[LogAnswer]) -> Ending:
+    """exit_code is None when the platform no longer says, as after a restart. oom_flag is the platform's own word that
+    this exit was out of memory. run_start: what happened before it belongs to an earlier exit."""
+    possible = branches(exit_code)
+    if ended_at is None:  # no instant to look around
+        return Ending("oom_killed" if oom_flag else "exited", {}, [], {} if oom_flag else dict.fromkeys(possible, "not checked"))
+
+    def since(kind: LogEventKind) -> datetime:
+        start = ended_at - {"stop_requested": STOP_GRACE, "out_of_memory": AT_THE_EXIT, "host_out_of_memory": AT_THE_EXIT}.get(kind, JUST_BEFORE)
+        return max(start, run_start) if run_start else start
+
+    seen: dict[LogEventKind, datetime] = {}
+    for e in sorted((e for a in answers for e in a.events), key=lambda e: e.at):
+        if since(e.kind) <= e.at <= ended_at + (timedelta() if e.kind in REQUESTS else WRITTEN_LATE):
+            seen[e.kind] = e.at
+    ruled_out = [k for k in possible if k not in seen and any(
+        k in a.covers and a.complete_since and a.complete_since <= since(k) for a in answers if not a.why)]
+
+    state = "exited"
+    if "force_killed" in seen or ("stop_requested" in seen and exit_code not in (None, SIGKILL_CODE)):
+        state = "stopped"  # whatever else went wrong meanwhile, it ended because it was asked to
+    elif oom_flag or "out_of_memory" in seen or "host_out_of_memory" in seen:
+        state = "oom_killed"  # also after a stop request: the kernel was faster
+    elif "kill_requested" in seen:
+        state = "killed"
+    elif "stop_requested" in seen:
+        state = "stopped"
+    # An application also logs errors while it works, so one proves a crash only when nothing else can have ended it.
+    # shortcut: after a restart the code is unknown, so an application that logs an error and then ends with 0 reads as crashed.
+    elif "app_error" in seen and exit_code not in (0, SIGKILL_CODE) and {*possible} == {"app_error", *ruled_out}:
+        state = "crashed"
+
+    # the proof can lie in another trace than the one that is missing
+    implied = {"stopped": ("stop_requested",), "oom_killed": ("out_of_memory", "host_out_of_memory")}.get(state, ())
+    unknown: dict[ServiceFact, WhyOpen] = {}
+    if state == "exited":
+        unknown = {k: _why_open(k, answers) for k in possible if k not in seen and k not in ruled_out} or {"exited": "no trace found"}
+    return Ending(state, seen, [k for k in ruled_out if k not in implied], unknown)
+
+
+def _why_open(kind: LogEventKind, answers: list[LogAnswer]) -> WhyOpen:
+    """With several logs, what stands in the way of the one a person can do most about."""
+    order: tuple[WhyOpen, ...] = ("not allowed to read", "could not be read", "does not reach back far enough", "no trace found")
+    whys = [a.why or ("does not reach back far enough" if a.complete_since else "no trace found") for a in answers if kind in a.covers]
+    return min(whys, key=order.index, default="not connected")
+
+
+def open_branch(service: str, what: ServiceFact, why: WhyOpen, at: datetime | None = None) -> OpenBranch:
+    """next_check names what to read, never a product (ADR-0008)."""
+    if what == "exited":
+        return OpenBranch(service=service, what=what, why=why, next_check=f"Every branch was checked; look in {service}'s own log for why it ended by itself")
+    source = {"app_error": "the application's log", "began": "the record of when the service answered",
+              "running": "the service's state"}.get(what, "the host's log")
+    about = f"{source} for {service}" + (f" around {at.isoformat(timespec='seconds')}" if at else "")
+    return OpenBranch(service=service, what=what, why=why, next_check={
+        "not allowed to read": f"Allow reading {about}, or ask someone who may",
+        "could not be read": f"Find out why it could not be read, then read {about}",
+        "does not reach back far enough": f"Find an older copy of {about}",
+        "no trace found": f"Look for another source: nothing was found in {about}, and it may be incomplete",
+    }.get(why, f"Read {about}"))
+
+
+def compact_open(unknown: Iterable[OpenBranch]) -> list[dict[str, Any]]:
+    """The open branches for an agent, those with the same next check together."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for u in unknown:
+        groups.setdefault((u.why, u.next_check), []).append(u.what)
+    return [{"open": what, "why": why, "next": check} for (why, check), what in groups.items()]
+
+
+def without_root_cause(board: list[Evidence], state_unread: dict[str, WhyOpen]) -> WithoutRootCause:
+    """The three parts, from the Evidence Board. state_unread: services whose state no tool read, and why."""
+    parts = WithoutRootCause()
+    readings: dict[tuple[str, str], list[Evidence]] = {}
+    for e in board:
+        if e.confirmed:
+            readings.setdefault((e.args["service"], e.tool), []).append(e)
+    said = set()
+    for (service, _), entries in readings.items():
+        # the latest, or an earlier one of the same exit that left less open: a log can fail on the second read
+        same = [e for e in reversed(entries) if e.data.get("finished_at") == entries[-1].data.get("finished_at")]
+        e = min(same, key=lambda e: len(e.unknown))
+        for what, at in e.confirmed.items():
+            if (service, what) not in said:  # two tools can both see a restart
+                said.add((service, what))
+                parts.confirmed.append(Confirmed(service=service, what=what, at=at, evidence_id=e.id))
+        parts.ruled_out += [RuledOut(service=service, what=what, evidence_id=e.id) for what in e.ruled_out]
+        parts.unknown += [u for u in e.unknown if u not in parts.unknown]
+    parts.unknown += [open_branch(service, "running", why) for service, why in state_unread.items()]
+    return parts

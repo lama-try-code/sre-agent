@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 import test_infra_adapters as fx
+from fake_logs import log_of
 from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage
 
@@ -45,9 +46,15 @@ def finding(verdict, evidence=(), citations=()):
         {"verdict": verdict, "evidence_ids": list(evidence), "citation_ids": list(citations), "rationale": "seen"}))
 
 
+def with_logs(sources):
+    """What the logs say about however the service in these sources ended; without it, that it ended is only a clue."""
+    states = [s for name, s in sources.items() if name in ("docker", "other_platform")]
+    return sources | ({"logs": log_of(states[0])} if states and "logs" not in sources else {})
+
+
 def run(sources, *replies, **config):
     alert = alert_from_text("api down").model_copy(update={"starts_at": fx.ALERT_START})
-    return triage([alert], TriageConfig(**config), model=scripted(*replies), adapters=sources)
+    return triage([alert], TriageConfig(**config), model=scripted(*replies), adapters=with_logs(sources))
 
 
 INFRA_SUPPORTED = (ask("infra", "api stopped", "c1"), finding("supported", ["E1"]))
@@ -411,7 +418,7 @@ def test_an_older_alert_in_the_group_does_not_hide_a_new_symptom(sources, status
     sources |= {"docker": _container(-1, **STOPPED), "prometheus": _up_until(-1)}
     replies = [*INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])]
 
-    assert triage([old, new], TriageConfig(), model=scripted(*replies), adapters=sources).root_cause == "api stopped"
+    assert triage([old, new], TriageConfig(), model=scripted(*replies), adapters=with_logs(sources)).root_cause == "api stopped"
 
 
 def _entry(**symptoms):

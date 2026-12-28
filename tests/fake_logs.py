@@ -1,9 +1,11 @@
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from sre_agent.infra import LogRead
 from sre_agent.report import HOST_EVENTS, LogEvent, LogEventKind
+
+EVERY_EVENT = HOST_EVENTS | {"app_error"}
 
 
 @dataclass
@@ -25,3 +27,14 @@ class FakeLogSource:
             raise self.error
         since = start if self.complete_since == "start" else self.complete_since
         return LogRead([e for e in self.events[service] if start <= e.at <= end], since, raw={"fake": service})
+
+
+def log_of(source) -> FakeLogSource:
+    """The log that explains how each service of this state source last ended: a clean exit was asked for, and any other
+    came with an error of the application. Memory is left to the platform's own flag."""
+    events: dict[str, list[LogEvent]] = {}
+    for service in source.services:
+        s = source.status(service)
+        kind = "stop_requested" if s.exit_code == 0 else "app_error"
+        events[service] = [LogEvent(kind=kind, at=datetime.fromisoformat(s.ended_at) - timedelta(seconds=1))] if s.ended_at and not s.oom_killed else []
+    return FakeLogSource(events, covers=EVERY_EVENT)

@@ -1,6 +1,7 @@
 """The Gate (ADR-0003): code, not a model, decides whether a Hypothesis is supported."""
 
 from sre_agent.report import Citation, Evidence, Finding, GateResult, Onset
+from sre_agent.tree import UNEXPLAINED
 
 
 def onset_on(board: list[Evidence], finding: Finding) -> Onset | None:
@@ -29,6 +30,10 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
             # asking until a Specialist agrees must not work: seen with qwen2.5:7b, which gave both Verdicts on one Runbook
             results.append(GateResult(**claimed, verdict="inconclusive", label="contradicted, findings disagree",
                                       evidence_ids=evidence, citation_ids=_ids([f.citation_ids for f in about], citations_on_board)))
+        elif evidence and (about[0].state_or_change == "exited" or (documented and about[0].state_or_change in UNEXPLAINED)):
+            # that it ended is a clue: without Evidence of why, no documentation makes it a Root Cause
+            results.append(GateResult(**claimed, verdict="inconclusive", label="suspected, why it ended is not proven",
+                                      evidence_ids=evidence, citation_ids=leads))
         elif evidence and documented:
             results.append(GateResult(**claimed, verdict="supported", label="passed",
                                       evidence_ids=evidence, citation_ids=documented))
@@ -45,10 +50,11 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
 
 
 def undocumented(findings: list[Finding]) -> list[Finding]:
-    """The first Finding of each Hypothesis that Evidence supports and the Knowledge Specialist has not been asked about since."""
+    """The first Finding of each Hypothesis that Evidence supports and the Knowledge Specialist has not been asked about since.
+    Not of "exited": no documentation can make that pass."""
     first: dict[str, int] = {}
     for i, f in enumerate(findings):
-        if f.specialist != "knowledge" and f.verdict == "supported":
+        if f.specialist != "knowledge" and f.verdict == "supported" and f.state_or_change != "exited":
             first.setdefault(f.about, i)
     return [findings[i] for claim, i in first.items()
             if not any(f.specialist == "knowledge" and f.about == claim for f in findings[i:])]
