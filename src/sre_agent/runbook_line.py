@@ -3,6 +3,7 @@
 Seen with a small model: it quoted the line for exit code 137 while the Evidence held no exit code at all."""
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, split_words
@@ -21,9 +22,11 @@ _ANY_OTHER_CODE = re.compile(r"\b(?:any|every|all) other (?:exit )?(?:number|cod
 _OOM_FLAG = re.compile(r"\boom killed(?: is|:)? ?=? ?(true|false)\b")
 
 
-def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: list[Evidence]) -> tuple[str | None, list[str]]:
+def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: list[Evidence],
+                 services: Iterable[str] = ()) -> tuple[str | None, list[str]]:
     """What is wrong with the quoted line, or None, and the ids of the sections that hold it. readable: the sections read for
-    this Hypothesis. A line without an exit code or a state cannot contradict anything, so it only has to exist."""
+    this Hypothesis. services: the names a line can be about. A line without an exit code or a state cannot contradict anything,
+    so it only has to exist."""
     cited = [c for c in readable if c.id in finding.citation_ids]
     if not (isinstance(sign, str) and _plain(sign)):
         # nothing to choose between when the cited section is one line
@@ -45,6 +48,8 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
     # Documentation about another state is how a wrong Hypothesis is refuted. A state the Evidence shows cannot be.
     if finding.verdict == "supported" or any(e.onset_of(finding) for e in board):
         for line in lines:
+            if others := {s for s in services if s != finding.service and _marks(line, s)} if not _marks(line, finding.service) else ():
+                return f"that line is about {' and '.join(sorted(others))}, not {finding.service}; choose the line that fits the Evidence", finding.citation_ids
             if problem := _contradiction(line, entries[-1] if entries else None):
                 return problem, finding.citation_ids
         # Any true line contradicts nothing, even "Owner: ...". A document that sorts causes by exit code has the sign there.
@@ -61,18 +66,23 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
 
 
 def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence]) -> list[str]:
-    """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows. Whether two
-    values are the same is not left to a model: a small one gave every Verdict on one line. None: its own Verdict counts."""
+    """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows, or that have a
+    line for any other code when the logs prove a crash. Whether two values are the same is not left to a model: a small one
+    gave every Verdict on one line. None: its own Verdict counts."""
     # the latest reading only: 137 fits a stop, a kill and out of memory alike, and an earlier one may have had less of the log
     entry = next((e for e in reversed(standing(board)) if e.args.get("service") == finding.service and "exit_code" in e.data), None)
-    if entry is None or entry.onset_of(finding) != "new" or entry.data["exit_code"] is None:
+    if entry is None or entry.onset_of(finding) != "new":
+        return []
+    code, crashed = entry.data["exit_code"], finding.state_or_change == "crashed"  # while it restarts, the platform gives no code
+    if code is None and not crashed:
         return []
     if "no precedent" in finding.rationale.casefold() or NO_USABLE_ANSWER in finding.rationale:  # a reason may stand before it
         return []
     # shortcut: that the document is about this service is the model's word; compare it too once a second Runbook lists exit codes
     sources = {c.source for c in citations if c.id in finding.citation_ids}
     return [c.id for c in citations if c.source in sources and _sorts_by_exit_code(c)
-            and any(entry.data["exit_code"] in _codes(_plain(line)) and not _contradiction(line, entry) for line in _lines(c.quote))]
+            and any((code in _codes(_plain(line)) or (crashed and code not in _codes(_plain(c.quote)) and _ANY_OTHER_CODE.search(_plain(line))))
+                    and not _contradiction(line, entry) for line in _lines(c.quote))]
 
 
 def fitting_lines(service: str, readable: list[Citation], board: list[Evidence]) -> list[str]:
@@ -92,6 +102,11 @@ def _ended_by_itself(entry: Evidence | None) -> bool:
 
 def _codes(text: str) -> set[int]:
     return {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
+
+
+def _marks(line: str, service: str) -> bool:
+    """Whether the line is marked with a state of this service by name, as in `worker crashed`."""
+    return any(re.match(rf"(?:the )?{re.escape(split_words(service))} (?:is |was |has )?{_STATE}", _plain(m)) for m in re.findall(r"`([^`]+)`", line))
 
 
 def _states(line: str, service: str) -> set[str]:

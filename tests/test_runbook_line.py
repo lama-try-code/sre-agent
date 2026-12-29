@@ -13,7 +13,7 @@ from sre_agent.alert import alert_from_text
 from sre_agent.gate import apply_gate
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, OpenBranch
-from sre_agent.runbook_line import fitting_lines, line_problem
+from sre_agent.runbook_line import fitting_lines, line_problem, settled_by
 from sre_agent.tree import standing, without_root_cause
 from sre_agent.triage import TriageConfig, triage
 
@@ -306,3 +306,43 @@ def test_the_citation_is_the_section_that_holds_the_line(tmp_path):
     assert report.root_cause == "api stopped"
     [c] = report.citations
     assert c.heading.endswith("Troubleshooting") and report.gate[0].citation_ids == [c.id]
+
+
+BY_CODE = "- `Exited (0)`: orderly.\n- `Exited (137)`: killed.\n- Any other number: look for an error at the end of its own log."
+WITHOUT_OTHERS = BY_CODE.rsplit("\n", 1)[0]
+UNPROVEN = evidence("exited", 1)
+
+
+@pytest.mark.parametrize(("board", "claimed", "quote", "rationale", "settled"), [
+    (CRASHED, "crashed", BY_CODE, "", True),
+    (LOOPING, "crashed", BY_CODE, "", True),  # while it restarts, the platform gives no exit code
+    (UNPROVEN, "crashed", BY_CODE, "", False),  # the logs do not prove a crash
+    (UNPROVEN, "exited", BY_CODE, "", False),
+    (STOPPED, "crashed", BY_CODE, "", False),
+    (CRASHED, "crashed", WITHOUT_OTHERS, "", False),
+    (CRASHED, "crashed", BY_CODE + "\n- `Exited (1)`: a wrong setting.", "", True),  # its own line
+    (CRASHED, "crashed", BY_CODE, "No Precedent.", False),
+])
+def test_a_proven_crash_fits_the_line_for_any_other_exit_code_whatever_the_model_concludes(board, claimed, quote, rationale, settled):
+    # seen with qwen2.5:7b: it quoted this line, wrote that it fits exit code 1, and answered "refuted"
+    said = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change=claimed, verdict="refuted",
+                   evidence_ids=["E1"], citation_ids=["C1"], rationale=rationale)
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=quote)
+
+    assert settled_by(said, [section], [board]) == (["C1"] if settled else [])
+
+
+@pytest.mark.parametrize(("line", "refused"), [
+    ("`worker crashed`: the error below it says why.", True),
+    ("`api crashed`: the error below it says why.", False),
+    ("`api crashed` or `worker crashed`: the error below it says why.", False),
+    ("`crashed`: the `worker` may wait for it.", False),
+])
+def test_a_line_about_another_service_is_refused(line, refused):
+    said = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change="crashed", verdict="supported",
+                   evidence_ids=["E1"], citation_ids=["C1"], rationale="")
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=line)
+
+    problem, _ = line_problem(said, line, [section], [CRASHED], ["api", "worker"])
+
+    assert (problem is not None and "about worker, not api" in problem) == refused

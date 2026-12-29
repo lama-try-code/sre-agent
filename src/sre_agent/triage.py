@@ -204,7 +204,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         messages: list[AnyMessage] = [*intro, HumanMessage(f"Hypothesis: {asked.hypothesis}{f' ({asked.signal})' if asked.signal else ''}\n\nEvidence Board:\n{board_json}")]
         timed_out = asked.model_copy(update={"rationale": "The time limit was reached before the Specialist could answer."})
         results: list[str] = []
-        reply, seen, answer_now = None, set(), False
+        reply, seen, answer_now, reminded = None, set(), False, specialist != "knowledge"
         for round_no in range(MAX_SPECIALIST_TOOL_ROUNDS + 1):
             if out_of_time():
                 return timed_out
@@ -228,6 +228,10 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 key = json.dumps([call["name"], call["args"]], sort_keys=True)
                 if key in seen:
                     result = "Already read for this Hypothesis; the result is above."
+                    # seen with qwen2.5:7b: it searched twice, opened nothing, and then had no section to cite
+                    if not reminded and not any('"read_document"' in k for k in seen) and any(r.startswith("[") for r in results):
+                        result += " It only points to sections. Open the document that fits with read_document."
+                        reminded, answer_now = True, False
                 else:
                     answer_now = False
                     result = record_tool_call(specialist, tools_by_name, call, board, citations, raw)
@@ -272,10 +276,12 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             finding = finding.model_copy(update={"citation_ids": ids})  # for the Gate, which looks the value up itself
         return finding
 
+    services = {name for adapter in adapters.values() for name in getattr(adapter, "services", ())}
+
     def with_checked_line(finding: Finding, reply: AIMessage, messages: list[AnyMessage], readable: list[Citation], board: list[Evidence]) -> Finding:
         """The Finding, citing the section that holds the Runbook line it relies on. A line that is not there or does not
         fit the Evidence is refused with the reason, and the Specialist may answer once more."""
-        problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board)
+        problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board, services)
         if problem and not out_of_time():
             problems.append(f"knowledge: refused the Runbook line: {problem}")
             options = "".join(f"\n{line}" for line in fitting_lines(finding.service, readable, board))
@@ -289,7 +295,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 if second.verdict == "inconclusive":
                     return second
                 finding = second
-                problem, holding = line_problem(finding, final_json(again).get("sign"), readable, board)
+                problem, holding = line_problem(finding, final_json(again).get("sign"), readable, board, services)
                 if not problem and not (finding.evidence_ids and finding.citation_ids):
                     problem = "it cited no Evidence or no Citation"
             if again is None:

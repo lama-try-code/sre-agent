@@ -158,6 +158,19 @@ def test_the_knowledge_step_counts_toward_the_specialist_call_limit(sources):
     assert (report.verdict, report.stop_reason) == ("inconclusive", "specialist_call_limit")
 
 
+def test_a_repeated_search_is_reminded_once_to_open_a_document(sources):
+    # seen with qwen2.5:7b: it searched twice, opened nothing, and had no section to cite
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api stopped"
+
+
+def test_a_search_repeated_after_the_reminder_closes_the_tools(sources):
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(SEARCH), call(SEARCH), finding("supported", ["E1"], ["C1"]), done())
+
+    assert [(f.specialist, f.verdict) for f in report.findings] == [("infra", "supported"), ("knowledge", "inconclusive")]
+
+
 def test_the_supervisor_goes_on_with_the_knowledge_finding_when_the_gate_does_not_pass(sources):
     report = run(
         sources, *INFRA_SUPPORTED, finding("inconclusive"),
