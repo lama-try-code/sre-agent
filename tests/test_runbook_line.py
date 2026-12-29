@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import test_infra_adapters as fx
 from fake_logs import log_of
-from fake_model import ScriptedChatModel, ask, done, scripted
+from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
@@ -139,12 +139,18 @@ def test_a_state_after_the_name_of_the_service_is_its_sign_too(sign):
 @pytest.mark.parametrize(("sign", "board", "fits"), [
     ("Exited (137) the process was killed (signal 9). The number does not say by whom. Go through the table below.", FORCE_STOPPED, True),  # as qwen2.5:7b copied it
     ("Exited (0) the process ended in an orderly way.", STOPPED, True),
+    ('"Exited (0):"', STOPPED, True),
     ("Exited (0) the process was killed (signal 9).", STOPPED, False),  # the words of another line
     ("Exited (138) the process was killed (signal 9).", FORCE_STOPPED, False),
 ])
 def test_a_copied_line_may_miss_a_colon_but_no_word_or_number(sign, board, fits):
     section = "- `Exited (0)`: the process ended in an orderly way.\n- `Exited (137)`: the process was killed (signal 9). The number does not say by whom. Go through the table below."
     assert (check(sign, board, section) is None) == fits
+
+
+def test_a_copy_may_run_over_a_line_break_after_a_full_stop():
+    wrapped = "- `Exited (0)`: it ended in an orderly way.\n  Someone asked it to.\n- `Exited (137)`: it was killed."
+    assert check("it ended in an orderly way. Someone asked", STOPPED, wrapped) is None
 
 
 def test_the_runbooks_table_tells_a_stop_from_a_kill():
@@ -171,8 +177,8 @@ def test_after_a_refusal_the_lines_that_can_fit_are_offered(board, there, gone):
     assert all(t in offered for t in there) and not any(g in offered for g in gone)
 
 
-def run(tmp_path, *answers):
-    (tmp_path / "r.md").write_text(RUNBOOK, encoding="utf-8")
+def run(tmp_path, *answers, runbook=RUNBOOK):
+    (tmp_path / "r.md").write_text(runbook, encoding="utf-8")
     load_runbooks(tmp_path / "kb.db", tmp_path / "r.md", "Lam Do")
     docker = fx.docker("docker_inspect_api_stopped.json")
     sources = {"docker": docker, "prometheus": fx.was_up(), "logs": log_of(docker), "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
@@ -197,33 +203,32 @@ def test_a_refused_line_is_tried_once_more_and_the_reason_is_in_the_report(tmp_p
     assert any("refused the Runbook line" in p and "exit code 137" in p for p in report.model_problems)
 
 
-def test_an_undecided_answer_on_a_wrong_line_is_asked_again_with_only_the_lines_that_can_fit(tmp_path, monkeypatch):
-    # Seen with a small model: "on purpose or by mistake", a line of another section, kept it from deciding that the api stopped
-    seen, generate = [], ScriptedChatModel._generate
-    monkeypatch.setattr(ScriptedChatModel, "_generate", lambda self, messages, *a, **k: seen.append(messages) or generate(self, messages, *a, **k))
-    undecided = {"sign": "**Not listed.** The container was removed, not stopped.", "verdict": "inconclusive", "citation_ids": ["C6"]}
-
-    report = run(tmp_path, undecided, {"sign": ORDERLY, "citation_ids": ["C6"]})
+@pytest.mark.parametrize("verdict", ["inconclusive", "refuted"])
+def test_the_gate_looks_the_exit_code_up_itself_whatever_the_model_makes_of_it(tmp_path, verdict):
+    # Seen with a small model: every Verdict on the same line, and "stopped by force" given as the reason to refute "stopped"
+    report = run(tmp_path, *[{"sign": ORDERLY, "verdict": verdict, "citation_ids": ["C1"]}] * 2)
 
     assert report.root_cause == "api stopped"
-    [again] = [m for m in seen if "these are the lines of the Runbook" in m[-1].content]
-    assert "orderly" in again[-1].content and "Not listed" not in "".join(m.content for m in again)
+    assert [c.heading.split(": ")[-1] for c in report.citations if c.id in report.gate[0].citation_ids] == ["Troubleshooting"]
 
 
-def test_an_undecided_answer_stays_undecided_when_the_second_one_is_too(tmp_path):
-    undecided = {"sign": "**Not listed.** The container was removed, not stopped.", "verdict": "inconclusive", "citation_ids": ["C6"]}
+def test_a_document_the_model_finds_unrelated_is_not_looked_up(tmp_path):
+    report = run(tmp_path, {"sign": "No Precedent", "verdict": "inconclusive", "citation_ids": ["C6"], "rationale": "No Precedent: about another service"})
 
-    assert run(tmp_path, undecided, undecided).root_cause is None
+    assert report.root_cause is None
+
+
+NO_LINE_FOR_IT = RUNBOOK.replace("Exited (0)", "Exited (3)")  # so the Gate has nothing to look up and the model's answer counts
 
 
 def test_no_answer_after_a_refused_line_counts_as_a_silent_model(tmp_path):
-    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, *[None] * 3)
+    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, *[None] * 3, runbook=NO_LINE_FOR_IT)
 
     assert report.root_cause is None and NO_USABLE_ANSWER in report.findings[-1].rationale
 
 
 def test_a_second_wrong_line_is_downgraded(tmp_path):
-    report = run(tmp_path, *[{"sign": FORCED, "citation_ids": ["C6"]}] * 2)
+    report = run(tmp_path, *[{"sign": FORCED, "citation_ids": ["C6"]}] * 2, runbook=NO_LINE_FOR_IT)
 
     assert report.root_cause is None
     assert report.findings[-1].verdict == "inconclusive" and "refused" in report.findings[-1].rationale

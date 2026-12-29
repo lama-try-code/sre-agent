@@ -60,6 +60,18 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
     return None, list(holding)
 
 
+def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence]) -> list[str]:
+    """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows. Whether two
+    values are the same is not left to a model: a small one gave every Verdict on one line. None: its own Verdict counts."""
+    entry = next((e for e in reversed(board) if e.onset_of(finding) and e.data.get("exit_code") is not None), None)
+    if entry is None or finding.rationale.startswith("No Precedent"):
+        return []
+    # shortcut: that the document is about this service is the model's word; compare it too once a second Runbook lists exit codes
+    sources = {c.source for c in citations if c.id in finding.citation_ids}
+    return [c.id for c in citations if c.source in sources and _sorts_by_exit_code(c)
+            and any(entry.data["exit_code"] in _codes(_plain(line)) and not _contradiction(line, entry) for line in _lines(c.quote))]
+
+
 def fitting_lines(service: str, readable: list[Citation], board: list[Evidence]) -> list[str]:
     """What to choose from after a refusal: the lines listed next to the exit codes, without those the Evidence contradicts;
     only the ones that name its exit code or its state when there are any. The choice stays the Specialist's."""
@@ -100,7 +112,7 @@ def _plain(text: str) -> str:
 
 def _words(text: str) -> str:
     """For finding a copied line: a small model drops a colon or a comma, but every word and number has to be there."""
-    return re.sub(r"[:;,](?=\s|$)", "", _plain(text)).strip(" \"'.")
+    return re.sub(r"[:;,.]+(?=\s|$)", "", _plain(text).strip(" \"'.,;:"))
 
 
 def _lines(quote: str) -> list[str]:

@@ -1,6 +1,7 @@
 """The Gate (ADR-0003): code, not a model, decides whether a Hypothesis is supported."""
 
 from sre_agent.report import Citation, Evidence, Finding, GateResult, Onset
+from sre_agent.runbook_line import settled_by
 from sre_agent.tree import UNEXPLAINED
 
 
@@ -18,12 +19,14 @@ def apply_gate(findings: list[Finding], board: list[Evidence], citations: list[C
     for claim in dict.fromkeys(f.about for f in findings):
         about = [f for f in findings if f.about == claim]
         claimed = {"hypothesis": about[0].hypothesis, "service": about[0].service, "state": about[0].state_or_change}
-        refuted = any(f.verdict == "refuted" for f in about)
+        settled = {id(f): ids for f in about if f.specialist == "knowledge" and (ids := settled_by(f, citations, board))}
+        refuted = any(f.verdict == "refuted" and id(f) not in settled for f in about)
         shown = {e.id for e in board if e.onset_of(about[0])}  # the claimed state, not just anything about the service
         new = onset_on(board, about[0]) == "new"
         # Evidence counts by what it shows, whichever Specialist cites it: the Knowledge Specialist may be asked first
         evidence = _ids([f.evidence_ids for f in about if f.verdict == "supported"], shown) if new else []
-        documented = _ids([f.citation_ids for f in about if f.specialist == "knowledge" and f.verdict == "supported"], citations_on_board)
+        documented = _ids([settled.get(id(f), f.citation_ids) for f in about if id(f) in settled or (f.specialist == "knowledge" and f.verdict == "supported")],
+                          citations_on_board)
         not_new = [] if new else _ids([f.evidence_ids for f in about], shown)
         leads = _ids([f.citation_ids for f in about if f.specialist == "knowledge"], citations_on_board)
         if evidence and refuted:
