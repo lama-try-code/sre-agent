@@ -557,7 +557,8 @@ def read_finding(asked: Finding, reply: AIMessage, evidence: set[str], citations
             "verdict": data["verdict"],
             "evidence_ids": [i for i in data.get("evidence_ids", []) if i in evidence],
             "citation_ids": [i for i in data.get("citation_ids", []) if i in citations],
-            "rationale": str(data.get("rationale", "")),
+            # the prompt asks for these words in `sign` as well, which the Finding does not keep
+            "rationale": ("No Precedent. " if str(data.get("sign")).casefold().startswith("no precedent") else "") + str(data.get("rationale", "")),
         })
     except (KeyError, TypeError, ValidationError):
         return None

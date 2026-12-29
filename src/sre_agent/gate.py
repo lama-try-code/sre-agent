@@ -2,12 +2,17 @@
 
 from sre_agent.report import Citation, Evidence, Finding, GateResult, Onset
 from sre_agent.runbook_line import settled_by
-from sre_agent.tree import UNEXPLAINED
+from sre_agent.tree import ENDED, UNEXPLAINED
+
+PROVEN_ENDS = set(ENDED) - set(UNEXPLAINED)
 
 
 def onset_on(board: list[Evidence], finding: Finding) -> Onset | None:
     """When the claimed state began, by every reading on the board; None when none shows it. One reading that shows it
     from before the Alert outweighs one that calls it new: in a restart loop each exit looks new by itself."""
+    readings = [e for e in board if e.args.get("service") == finding.service and "exit_code" in e.data]
+    if readings and any(readings[-1].symptoms.get(s) == "new" for s in PROVEN_ENDS if s != finding.state_or_change) and readings[-1].onset_of(finding) != "new":
+        return "unknown"  # it ended another way: an earlier reading had less of the log
     onsets = [onset for e in board if (onset := e.onset_of(finding))]
     return next((o for o in ("same before the Alert", "long before the Alert", "new") if o in onsets), onsets[0] if onsets else None)
 

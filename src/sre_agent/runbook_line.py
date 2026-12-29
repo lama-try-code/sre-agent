@@ -5,7 +5,7 @@ Seen with a small model: it quoted the line for exit code 137 while the Evidence
 import re
 from typing import Any
 
-from sre_agent.report import Citation, Evidence, Finding, split_words
+from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, split_words
 from sre_agent.tree import ENDED, SIGKILL_CODE
 
 # How Runbooks write a state or how a service ended, in split_words() form.
@@ -63,8 +63,11 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
 def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence]) -> list[str]:
     """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows. Whether two
     values are the same is not left to a model: a small one gave every Verdict on one line. None: its own Verdict counts."""
-    entry = next((e for e in reversed(board) if e.onset_of(finding) and e.data.get("exit_code") is not None), None)
-    if entry is None or finding.rationale.startswith("No Precedent"):
+    # the latest reading only: 137 fits a stop, a kill and out of memory alike, and an earlier one may have had less of the log
+    entry = next((e for e in reversed(board) if e.args.get("service") == finding.service and "exit_code" in e.data), None)
+    if entry is None or entry.onset_of(finding) != "new" or entry.data["exit_code"] is None:
+        return []
+    if "no precedent" in finding.rationale.casefold() or NO_USABLE_ANSWER in finding.rationale:  # a reason may stand before it
         return []
     # shortcut: that the document is about this service is the model's word; compare it too once a second Runbook lists exit codes
     sources = {c.source for c in citations if c.id in finding.citation_ids}

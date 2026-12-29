@@ -10,6 +10,7 @@ from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage
 
 from sre_agent.alert import alert_from_text
+from sre_agent.gate import apply_gate
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding
 from sre_agent.runbook_line import fitting_lines, line_problem
@@ -212,17 +213,37 @@ def test_the_gate_looks_the_exit_code_up_itself_whatever_the_model_makes_of_it(t
     assert [c.heading.split(": ")[-1] for c in report.citations if c.id in report.gate[0].citation_ids] == ["Troubleshooting"]
 
 
-def test_a_document_the_model_finds_unrelated_is_not_looked_up(tmp_path):
-    report = run(tmp_path, {"sign": "No Precedent", "verdict": "inconclusive", "citation_ids": ["C6"], "rationale": "No Precedent: about another service"})
+@pytest.mark.parametrize("answer", [
+    {"sign": "No Precedent", "verdict": "inconclusive", "rationale": "No Precedent: about another service"},
+    {"sign": "No Precedent", "verdict": "refuted", "rationale": "No Precedent: about another service"},  # refused, so the reason comes first
+    {"sign": "No Precedent", "verdict": "inconclusive", "rationale": "This Runbook is about another service."},
+    {"sign": "", "verdict": "inconclusive", "rationale": "no precedent: about another service"},
+])
+def test_a_document_the_model_finds_unrelated_is_not_looked_up(tmp_path, answer):
+    assert run(tmp_path, *[answer | {"citation_ids": ["C6"]}] * 2).root_cause is None
 
-    assert report.root_cause is None
+
+@pytest.mark.parametrize("verdict", ["supported", "inconclusive", "refuted"])
+def test_an_earlier_reading_that_a_later_one_disproves_is_no_root_cause(verdict):
+    # 137 fits both. The first reading had no log and went by the platform's flag; the second found the stop request
+    first = evidence("oom_killed", 137)
+    later = evidence("stopped", 137).model_copy(update={"id": "E2", "symptoms": {"stopped": "new", "oom_killed": "unknown"}})
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=SECTION)
+
+    def gate(state):
+        said = [Finding(specialist=who, hypothesis=f"api {state}", service="api", state_or_change=state, verdict=v, evidence_ids=["E1", "E2"],
+                        citation_ids=["C1"], rationale="") for who, v in (("infra", "supported"), ("knowledge", verdict))]
+        return [g.label for g in apply_gate(said, [first, later], [section])]
+
+    assert "passed" not in gate("oom_killed")
+    assert gate("stopped") == ["passed"]
 
 
 NO_LINE_FOR_IT = RUNBOOK.replace("Exited (0)", "Exited (3)")  # so the Gate has nothing to look up and the model's answer counts
 
 
 def test_no_answer_after_a_refused_line_counts_as_a_silent_model(tmp_path):
-    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, *[None] * 3, runbook=NO_LINE_FOR_IT)
+    report = run(tmp_path, {"sign": FORCED, "citation_ids": ["C6"]}, *[None] * 3)
 
     assert report.root_cause is None and NO_USABLE_ANSWER in report.findings[-1].rationale
 
