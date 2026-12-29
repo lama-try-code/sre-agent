@@ -1,0 +1,30 @@
+{
+  "set": "exam",
+  "alerts": [
+    {"labels": {"alertname": "ApiContactLost", "severity": "critical", "job": "api"}, "annotations": {"summary": "api cannot be contacted", "description": "Calls from inside and outside the network have the same result: no contact."}},
+    {"labels": {"alertname": "HealthPageNotLoading", "severity": "high", "job": "api"}, "annotations": {"summary": "The health page of api does not load", "description": "The page at /healthz was opened several times without success."}},
+    {"labels": {"alertname": "OrderCallsUnanswered", "severity": "critical", "job": "api"}, "annotations": {"summary": "Calls to the order interface stay unanswered", "description": "The interface is offered by api on port 8000."}},
+    {"labels": {"alertname": "ApiCheckNoReply", "severity": "critical", "job": "api"}, "annotations": {"summary": "Check result for api: no reply", "description": "The check was run again right away and ended the same way."}},
+    {"labels": {"alertname": "CallersBlocked", "severity": "high", "job": "api"}, "annotations": {"summary": "Callers cannot get through to api", "description": "Three different client systems describe the same connection problem."}},
+    {"labels": {"alertname": "ApiOutsideView", "severity": "critical", "job": "api"}, "annotations": {"summary": "Seen from outside, api is down", "description": "The outside monitor cannot complete a single request."}},
+    {"labels": {"alertname": "CannotOpenConnection", "severity": "critical", "job": "api"}, "annotations": {"summary": "No new connection to api can be opened", "description": "The client gives up at the connection step, before it can send its request."}},
+    {"labels": {"alertname": "OrdersCannotBeSent", "severity": "critical", "job": "api"}, "annotations": {"summary": "Orders cannot be sent to api", "description": "The error appears for each customer and each order."}},
+    {"labels": {"alertname": "SmokeCheckApi", "severity": "high", "job": "api"}, "annotations": {"summary": "Smoke check of api failed", "description": "The first request of the smoke check got no response, so the rest was skipped."}},
+    {"labels": {"alertname": "ApiEmptyReply", "severity": "high", "job": "api"}, "annotations": {"summary": "Waiting for api in vain", "description": "Client programs wait for a reply from api and end with an error of their own."}},
+    {"labels": {"alertname": "HelpdeskApi", "severity": "warning", "job": "api"}, "annotations": {"summary": "Helpdesk: tool says \"api not reachable\"", "description": "Several users of an internal tool opened a ticket with this message."}},
+    {"labels": {"alertname": "PortCheckRed", "severity": "critical", "job": "api"}, "annotations": {"summary": "Red port check", "description": "Host api, port 8000: connection failed."}},
+    {"labels": {"alertname": "ApiAllPathsFail", "severity": "critical", "job": "api"}, "annotations": {"summary": "All paths of api fail", "description": "It makes no difference whether a client asks for an order, sends one or opens /healthz."}},
+    {"labels": {"alertname": "CustomerOrderErrors", "severity": "high", "job": "api"}, "annotations": {"summary": "Customers get errors when they order", "description": "The errors started a short time ago and affect everyone who tries."}},
+    {"labels": {"alertname": "ApiOutOfReach", "severity": "critical", "job": "api"}, "annotations": {"summary": "api is out of reach", "description": "The monitor used two independent routes to api. Neither led to an answer."}},
+    {"labels": {"alertname": "UnhealthyApi", "severity": "high", "job": "api"}, "annotations": {"summary": "api counts as unhealthy", "description": "It counts as unhealthy when several health checks in a row bring no response."}},
+    {"labels": {"alertname": "ClientLibraryErrors", "severity": "warning", "job": "api"}, "annotations": {"summary": "A client library reports api as unavailable", "description": "The library tries each call several times before it writes this message."}},
+    {"labels": {"alertname": "DownDetector", "severity": "critical", "job": "api"}, "annotations": {"summary": "Down detector: api", "description": "Verdict after the latest round of probes: down."}},
+    {"labels": {"alertname": "OrderStatusUnavailable", "severity": "high", "job": "api"}, "annotations": {"summary": "The status of orders cannot be read", "description": "Requests for the status go to api and get no response."}},
+    {"labels": {"alertname": "ApiSupportCall", "severity": "warning", "job": "api"}, "annotations": {"summary": "Phone call to the on-call: api does not work", "description": "The caller integrates with api and gets connection errors only."}},
+    {"labels": {"alertname": "WebhookSenderFails", "severity": "high", "job": "api"}, "annotations": {"summary": "A system that calls api cannot deliver", "description": "All of its deliveries to api in the last minutes failed and are waiting for another try."}},
+    {"labels": {"alertname": "ApiFrontDoor", "severity": "critical", "job": "api"}, "annotations": {"summary": "The front door of the order system is shut", "description": "Whoever knocks at api:8000 gets no answer."}},
+    {"labels": {"alertname": "NoSuccessfulCall", "severity": "critical", "job": "api"}, "annotations": {"summary": "Not one successful call to api", "description": "The caller's own statistics show failures only since the problem began."}},
+    {"labels": {"alertname": "ApiVerification", "severity": "critical", "job": "api"}, "annotations": {"summary": "Outage of api confirmed by a second monitor", "description": "The first monitor raised the alarm, and the second one saw the same."}},
+    {"labels": {"alertname": "OrderPlacementBlocked", "severity": "critical", "job": "api"}, "annotations": {"summary": "Placing an order is blocked", "description": "The request never gets a response from api, and the shop tells the customer to try again later."}}
+  ]
+}
