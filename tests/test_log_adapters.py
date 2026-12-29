@@ -502,6 +502,18 @@ def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():
     ("0 errors", False),
     ('{"level": "error", "msg": "cut o', True),
     ("ERROR unknown log level: 3", True),
+    ("ERROR bad filter 'level=info'", True),
+    ('{"@timestamp": "t", "log.level": "ERROR", "message": "x"}', True),
+    ('{"L": "ERROR", "M": "x"}', True),
+    ('time="2026-12-28 09:10:00" ERROR x', True),
+    ("[TRACE-ID 12] ERROR x", True),
+    ('time=t level=error msg="GET /orders failed"', True),
+    ("counts ERROR=0 WARN=3", False),
+    ('GET /search?q=severity:error', False),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET / HTTP/1.1" 200 9 "-" "level=error ERROR"', False),
+    ('INFO:     172.18.0.1:51234 - "GET /orders/ERROR HTTP/1.1" 404 Not Found', False),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /orders/ERROR HTTP/1.1" 404 9', False),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /logs?level=error HTTP/1.1" 200 9', False),
     ('{"a":' * 100_000, False),
 ])
 def test_an_error_is_recognised_by_what_the_line_says(line, is_error):

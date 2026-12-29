@@ -26,9 +26,11 @@ _LABEL_VALUE = re.compile(r"[A-Za-z0-9][\w./-]*", re.ASCII)
 _MAYBE_ERROR = "|~ `(?i)err|crit|fatal|severe|panic|emerg|alert|traceback|exception|unhandled`"
 _ERROR_LEVELS = {"error", "err", "critical", "crit", "fatal", "severe", "panic", "emergency", "emerg", "alert"}
 _OTHER_LEVELS = {"trace", "debug", "info", "notice", "warn", "warning"}
-_LEVEL = re.compile(r'\b(?:level|lvl|severity)"?\s*[=:]\s*"?(\w+)', re.IGNORECASE)  # key=value, or JSON that was cut off
-_ERROR_TEXT = re.compile(r".{0,100}?\b(?:ERROR|CRITICAL|FATAL|SEVERE|PANIC)\b"
-                         r"|Traceback \(most recent call last\)|panic: |fatal error: |Exception in thread |Unhandled ")
+_LEVEL = re.compile(r'(?<![?&=/])\b(?:level|lvl|severity)"?\s*[=:]\s*"?(\w+)', re.IGNORECASE)  # key=value, or JSON that was cut off
+# Not inside a path, a query or a count.
+_LEVEL_WORD = re.compile(r".{0,100}?(?<![\w/.?&=+%-])(TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL|SEVERE|PANIC)(?![\w/=-])")
+_REQUEST = re.compile(r'"(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) ')  # from here an access log repeats what a client sent
+_CRASH = re.compile(r"Traceback \(most recent call last\)|panic: |fatal error: |Exception in thread |Unhandled ")
 
 
 def _loki_fetch(base_url: str) -> Callable[[dict[str, Any]], Any]:
@@ -125,6 +127,8 @@ def _error(line: str) -> str | None:
         if level := next((entry[k] for k in ("level", "severity", "levelname", "lvl") if k in entry), None):
             is_error = str(level).lower() in _ERROR_LEVELS
             return str(entry.get("msg") or entry.get("message") or line) if is_error else None
-    elif (level := _LEVEL.search(line)) and level[1].lower() in _ERROR_LEVELS | _OTHER_LEVELS:
-        return line if level[1].lower() in _ERROR_LEVELS else None
-    return line if _ERROR_TEXT.match(line) else None
+    own = _REQUEST.split(line, maxsplit=1)[0]
+    found = (None if entry else _LEVEL.search(own), _LEVEL_WORD.match(own))
+    if levels := [m for m in found if m and m[1].lower() in _ERROR_LEVELS | _OTHER_LEVELS]:
+        return line if min(levels, key=lambda m: m.start(1))[1].lower() in _ERROR_LEVELS else None  # the first one is the line's own
+    return line if _CRASH.match(line) else None

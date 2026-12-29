@@ -130,6 +130,13 @@ def test_a_flag_that_a_complete_log_contradicts_is_only_a_clue(exit_code, events
     assert "out_of_memory" not in reading.ruled_out
 
 
+def test_a_flag_set_before_the_part_of_the_log_that_was_read_is_only_a_clue():
+    reading = read(state("oom_killed", 137, oom_killed=True), log())  # complete around the exit, and silent
+
+    assert reading.data["state"] == "exited"
+    assert "out_of_memory" in [u.what for u in reading.unknown] and "out_of_memory" not in reading.ruled_out
+
+
 @pytest.mark.parametrize("word", ["stopped", "crashed", "killed"])
 def test_an_adapter_that_translates_an_exit_code_proves_nothing(word):
     assert read(state(word, 1)).data["state"] == "exited"
@@ -327,7 +334,7 @@ def test_a_healthy_service_with_old_restarts_is_running_and_its_log_is_not_neede
     ("stopped", {"stop_requested": "09:23:29.716"}, "stopped"),
     ("stop_timed_out", {"stop_requested": "09:23:01.442", "force_killed": "09:23:11.274"}, "stopped"),
     ("killed_directly", {"kill_requested": "09:23:20.744"}, "killed"),
-    ("out_of_memory", {}, "oom_killed"),
+    ("out_of_memory", {"out_of_memory": "09:24:22.954"}, "oom_killed"),
     ("out_of_memory_restarted", {"out_of_memory": "09:23:37.139"}, "oom_killed"),  # the flag is false again
     ("stop_timed_out", {}, "exited"),
     ("killed_directly", {}, "exited"),

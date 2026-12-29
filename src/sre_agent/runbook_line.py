@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, split_words
-from sre_agent.tree import ENDED, SIGKILL_CODE
+from sre_agent.tree import ENDED, SIGKILL_CODE, standing
 
 # How Runbooks write a state or how a service ended, in split_words() form.
 _STATES = {"out of memory": "oom_killed", "oom killed": "oom_killed", "restarting": "restarting", "restarted": "restarting",
@@ -41,7 +41,7 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
     lines = next(iter(holding.values()))
     if lines and all(map(_introduces, lines)):
         return "that line only introduces a list; copy the item under it that fits the Evidence", finding.citation_ids
-    entries = [e for e in board if e.args.get("service") == finding.service and "exit_code" in e.data]
+    entries = [e for e in standing(board) if e.args.get("service") == finding.service and "exit_code" in e.data]
     # Documentation about another state is how a wrong Hypothesis is refuted. A state the Evidence shows cannot be.
     if finding.verdict == "supported" or any(e.onset_of(finding) for e in board):
         for line in lines:
@@ -64,7 +64,7 @@ def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence
     """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows. Whether two
     values are the same is not left to a model: a small one gave every Verdict on one line. None: its own Verdict counts."""
     # the latest reading only: 137 fits a stop, a kill and out of memory alike, and an earlier one may have had less of the log
-    entry = next((e for e in reversed(board) if e.args.get("service") == finding.service and "exit_code" in e.data), None)
+    entry = next((e for e in reversed(standing(board)) if e.args.get("service") == finding.service and "exit_code" in e.data), None)
     if entry is None or entry.onset_of(finding) != "new" or entry.data["exit_code"] is None:
         return []
     if "no precedent" in finding.rationale.casefold() or NO_USABLE_ANSWER in finding.rationale:  # a reason may stand before it
@@ -78,7 +78,7 @@ def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence
 def fitting_lines(service: str, readable: list[Citation], board: list[Evidence]) -> list[str]:
     """What to choose from after a refusal: the lines listed next to the exit codes, without those the Evidence contradicts;
     only the ones that name its exit code or its state when there are any. The choice stays the Specialist's."""
-    entry = next((e for e in reversed(board) if e.args.get("service") == service and "exit_code" in e.data), None)
+    entry = next((e for e in reversed(standing(board)) if e.args.get("service") == service and "exit_code" in e.data), None)
     listed = [line for c in readable if _sorts_by_exit_code(c) for block in re.split(r"\n\s*\n", c.quote) if _codes(_plain(block))
               for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)
               and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and (entry.data["exit_code"] in _codes(_plain(c.quote)) or not _ended_by_itself(entry)))]

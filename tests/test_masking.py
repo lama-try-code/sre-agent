@@ -55,8 +55,14 @@ def test_an_excerpt_is_one_short_line_and_masked_before_it_is_cut():
     assert "hun" not in excerpt(text)
 
 
-@pytest.mark.parametrize("part", ["a", "://", "password", 'password=\\"', "eyJ", "-", "\\", "token ", "authorization="])
+@pytest.mark.parametrize("part", ["a", "://", "password", 'password=\\"', "eyJ", "eyJ-", "eyJ.", "-", "\\", "token ", "authorization="])
 def test_a_long_line_takes_no_long_time(part):
     began = time.perf_counter()
     mask(part * (200_000 // len(part)))
     assert time.perf_counter() - began < 2
+
+
+def test_a_quoted_value_of_backslashes_takes_no_long_time():
+    began = time.perf_counter()
+    mask('password=\\"' + "\\" * 16_000 + "x")
+    assert time.perf_counter() - began < 0.5

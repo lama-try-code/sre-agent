@@ -12,8 +12,9 @@ from langchain_core.messages import AIMessage
 from sre_agent.alert import alert_from_text
 from sre_agent.gate import apply_gate
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
-from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding
+from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, OpenBranch
 from sre_agent.runbook_line import fitting_lines, line_problem
+from sre_agent.tree import standing, without_root_cause
 from sre_agent.triage import TriageConfig, triage
 
 RUNBOOK = (Path(__file__).parent / "fixtures/runbook_service_unreachable.md").read_text(encoding="utf-8")  # an earlier version, so that a new one does not change these tests
@@ -237,6 +238,50 @@ def test_an_earlier_reading_that_a_later_one_disproves_is_no_root_cause(verdict)
 
     assert "passed" not in gate("oom_killed")
     assert gate("stopped") == ["passed"]
+
+
+PROVEN_STOP = ({"state": "stopped", "log_events": {"stop_requested": "t", "force_killed": "t"}}, {"stopped": "new", "oom_killed": "unknown"})
+STOP_WITHOUT_HISTORY = (PROVEN_STOP[0], {"stopped": "unknown", "oom_killed": "unknown"})
+NOTHING_IN_A_COMPLETE_LOG = ({"state": "exited"}, {"exited": "new", "oom_killed": "unknown"})
+FLAG_ALONE = ({"state": "oom_killed"}, {"oom_killed": "new"})
+FLAG_BESIDE_AN_ERROR = ({"state": "oom_killed", "log_events": {"app_error": "t"}}, {"oom_killed": "new"})
+CAME_BACK = ({"state": "running", "ended_as": "exited", "oom_killed": False}, {"exited": "new"})
+KERNEL_LOG = ({"state": "oom_killed", "log_events": {"out_of_memory": "t"}}, {"oom_killed": "new"})
+
+
+@pytest.mark.parametrize("latest_first", [False, True])
+@pytest.mark.parametrize(("one", "other", "passing"), [
+    (PROVEN_STOP, FLAG_ALONE, ["stopped"]),
+    (PROVEN_STOP, FLAG_BESIDE_AN_ERROR, ["stopped"]),
+    (STOP_WITHOUT_HISTORY, FLAG_ALONE, []),
+    (NOTHING_IN_A_COMPLETE_LOG, FLAG_ALONE, []),
+    (NOTHING_IN_A_COMPLETE_LOG, FLAG_BESIDE_AN_ERROR, []),
+    (CAME_BACK, FLAG_ALONE, []),
+    (KERNEL_LOG, FLAG_ALONE, ["oom_killed"]),
+    (FLAG_ALONE, FLAG_ALONE, ["oom_killed"]),
+])
+def test_the_memory_flag_does_not_stand_against_a_reading_that_had_the_log(one, other, passing, latest_first):
+    # one exit read twice, and a log failed on one of them: only then is the platform's flag taken for the cause
+    board = [evidence(**{"exit_code": 137, "oom_killed": True, "finished_at": "t"} | data).model_copy(update={"id": i, "symptoms": symptoms, "confirmed": {data.get("ended_as", data["state"]): None}})
+             for i, (data, symptoms) in zip(("E1", "E2"), (other, one) if latest_first else (one, other), strict=True)]
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=SECTION)
+
+    def passes(state):
+        said = [Finding(specialist=who, hypothesis=f"api {state}", service="api", state_or_change=state, verdict="supported",
+                        evidence_ids=["E1", "E2"], citation_ids=["C1"], rationale="") for who in ("infra", "knowledge")]
+        return [g.label for g in apply_gate(said, board, [section])] == ["passed"]
+
+    assert [state for state in ("stopped", "oom_killed") if passes(state)] == passing
+    # the report does not contradict the Gate
+    assert {c.what for c in without_root_cause(board, {}).confirmed} == {one[0].get("ended_as", one[0]["state"])}
+
+
+def test_a_restart_that_clears_the_memory_flag_is_no_proof_against_it():
+    flag = evidence(exit_code=None, state="restarting", ended_as="oom_killed", oom_killed=True, finished_at="t")
+    unread = [OpenBranch(service="api", what="out_of_memory", why="could not be read", next_check="")]
+    back = evidence(exit_code=None, state="running", ended_as="exited", oom_killed=False, finished_at="t").model_copy(update={"id": "E2", "unknown": unread})
+
+    assert standing([flag, back]) == [flag, back]
 
 
 NO_LINE_FOR_IT = RUNBOOK.replace("Exited (0)", "Exited (3)")  # so the Gate has nothing to look up and the model's answer counts

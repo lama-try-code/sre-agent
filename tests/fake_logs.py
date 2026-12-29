@@ -31,10 +31,10 @@ class FakeLogSource:
 
 def log_of(source) -> FakeLogSource:
     """The log that explains how each service of this state source last ended: a clean exit was asked for, and any other
-    came with an error of the application. Memory is left to the platform's own flag."""
+    came with an error of the application, or with the kernel's line when it was out of memory."""
     events: dict[str, list[LogEvent]] = {}
     for service in source.services:
         s = source.status(service)
-        kind = "stop_requested" if s.exit_code == 0 else "app_error"
-        events[service] = [LogEvent(kind=kind, at=datetime.fromisoformat(s.ended_at) - timedelta(seconds=1))] if s.ended_at and not s.oom_killed else []
+        kind = "out_of_memory" if s.oom_killed else "stop_requested" if s.exit_code == 0 else "app_error"
+        events[service] = [LogEvent(kind=kind, at=datetime.fromisoformat(s.ended_at) - timedelta(seconds=1))] if s.ended_at else []
     return FakeLogSource(events, covers=EVERY_EVENT)

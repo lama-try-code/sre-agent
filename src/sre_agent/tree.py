@@ -103,8 +103,7 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
 
     if exit_code not in (None, SIGKILL_CODE) or "kill_requested" in seen:
         oom_flag = False  # the kernel kills with SIGKILL: it was another process of the service
-    # a complete log without it at the exit, and something else that fits better: the same
-    if oom_flag and absent("out_of_memory") and (seen or "out_of_memory" in open_anyway):
+    if oom_flag and absent("out_of_memory"):  # the flag stays until the next start, so it can be about an earlier moment
         oom_flag = False
         open_anyway.add("out_of_memory")
     ruled_out = [k for k in possible if absent(k) and k not in open_anyway]
@@ -169,11 +168,25 @@ def compact_open(unknown: Iterable[OpenBranch]) -> list[dict[str, Any]]:
     return [{"open": what, "why": why, "next": check} for (why, check), what in groups.items()]
 
 
+def standing(board: list[Evidence]) -> list[Evidence]:
+    """Without the readings that call an exit out of memory by the platform's flag alone, when another reading of that exit
+    had the log and showed the flag to be about something else: a log can fail on any read."""
+    def had_log(e: Evidence) -> bool:  # the flag is gone after a restart, so its absence alone explains nothing
+        return not any(u.what == "out_of_memory" and u.why != "does not reach back far enough" for u in e.unknown)
+
+    exits = [(e, e.data.get("ended_as") or e.data["state"], (e.args.get("service"), e.data["finished_at"]))
+             for e in board if e.data.get("finished_at")]
+    explained = {exit for e, end, exit in exits if end in ENDED and end != "oom_killed" and had_log(e)}
+    by_flag = {e.id for e, end, exit in exits if end == "oom_killed" and exit in explained
+               and not {"out_of_memory", "host_out_of_memory"} & (e.data.get("log_events") or {}).keys()}
+    return [e for e in board if e.id not in by_flag]
+
+
 def without_root_cause(board: list[Evidence], state_unread: dict[str, WhyOpen]) -> WithoutRootCause:
     """The three parts, from the Evidence Board. state_unread: services whose state no tool read, and why."""
     parts = WithoutRootCause()
     readings: dict[tuple[str, str], list[Evidence]] = {}
-    for e in board:
+    for e in standing(board):
         if e.confirmed:
             readings.setdefault((e.args["service"], e.tool), []).append(e)
     said = set()
