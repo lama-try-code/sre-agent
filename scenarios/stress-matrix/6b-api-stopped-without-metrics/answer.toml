@@ -6,6 +6,7 @@ must = [
     { service = "api", what = "stop_requested" },
     { service = "worker", what = "running" },
 ]
+may = [{ service = "postgres", what = "running" }, { service = "redis", what = "running" }]
 
 [without_root_cause.ruled_out]
 must = [{ service = "api", what = "kill_requested" }]

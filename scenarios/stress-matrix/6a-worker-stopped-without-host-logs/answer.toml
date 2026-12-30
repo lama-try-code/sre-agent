@@ -4,6 +4,7 @@ must = [
     { service = "worker", what = "exited" },
     { service = "api", what = "running" },
 ]
+may = [{ service = "postgres", what = "running" }, { service = "redis", what = "running" }]
 
 [without_root_cause.unknown]
 must = [

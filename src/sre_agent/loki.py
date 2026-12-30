@@ -18,7 +18,7 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MAX_LINES = 1000  # the newest; Loki itself refuses more than 5000 by default
 MAX_RESPONSE_BYTES = 32_000_000
 REACH = timedelta(hours=24)  # how far before the start a line is looked for that proves the log reaches back that far
-STILL_ARRIVING = timedelta(minutes=1)
+STILL_ARRIVING = timedelta(minutes=1)  # a line was seen to take 13 seconds from the application to Loki
 ONE_ERROR = timedelta(seconds=1)  # error lines closer than this are one error: a crash logs itself and then its traceback
 
 _LABEL_VALUE = re.compile(r"[A-Za-z0-9][\w./-]*", re.ASCII)
@@ -97,7 +97,8 @@ class LokiSource:
             if last is None or at - last > ONE_ERROR:
                 events.append(LogEvent(kind="app_error", at=at, detail=excerpt(_said(line))))
             last = at
-        return LogRead(events, self._complete_since(stream, lines, start, end), raw, unclear)
+        arrived = datetime.now(UTC) - STILL_ARRIVING
+        return LogRead(events, self._complete_since(stream, lines, start, end), raw, unclear, arrived if arrived < end else None)
 
     def _complete_since(self, stream: str, errors: list[tuple[datetime, str]], start: datetime, end: datetime) -> datetime | None:
         """None when Loki has no line of the service at all: a wrong label value looks the same as a service without errors.

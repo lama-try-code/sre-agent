@@ -61,9 +61,18 @@ services:
     depends_on:
       api: {condition: service_healthy}
 
+  # They report whether Redis and Postgres answer, so there is a history that shows when one of them failed.
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.74.0
+    environment: {REDIS_ADDR: "redis://redis:6379"}
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    environment: {DATA_SOURCE_NAME: "postgresql://sandbox:sandbox@postgres:5432/sandbox?sslmode=disable"}  # local sandbox only, not a secret
+
   prometheus:
     image: prom/prometheus:v3.5.0
-    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "prometheus:/prometheus"]
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./prometheus.rules.yml:/etc/prometheus/rules.yml:ro", "prometheus:/prometheus"]
     ports: ["127.0.0.1:19090:9090"]  # loopback only: no auth on the sandbox; Windows may reserve 9090
 
   loki:

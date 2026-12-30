@@ -1,0 +1,7 @@
+# Redis and Postgres have no metrics of their own. An exporter answers for them, so `up` of its job says that the exporter runs.
+# These rules give the two services the same series as the others have. No exporter, no sample: nothing is claimed then.
+groups:
+  - name: services-behind-an-exporter
+    rules:
+      - {record: up, expr: max(redis_up), labels: {job: redis}}
+      - {record: up, expr: max(pg_up), labels: {job: postgres}}

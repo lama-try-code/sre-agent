@@ -14,6 +14,7 @@ from sre_agent.infra import LogSource
 from sre_agent.journald import JournaldSource
 from sre_agent.loki import LokiSource
 from sre_agent.report import HOST_EVENTS
+from sre_agent.tree import LogAnswer, why_ended
 
 HOST_LOGS = Path(__file__).parent / "fixtures" / "host_logs"
 RECORDINGS = ("stopped", "stop_timed_out", "killed_directly", "out_of_memory", "out_of_memory_restarted")
@@ -490,6 +491,18 @@ def loki_with(*lines: list[str], streams: list | None = None, queries: list | No
 
 BEFORE = loki_line(START - MINUTE, '{"level": "info", "msg": "worker started"}')
 STILL = loki_line(END - timedelta(seconds=5), "order queued")
+
+
+@pytest.mark.parametrize(("ago", "arrived"), [(12, False), (90, True)])
+def test_the_silence_of_the_last_minute_rules_no_error_out(ago, arrived):
+    ended = datetime.now(UTC) - timedelta(seconds=ago)
+    source = loki_with(loki_line(ended - 10 * MINUTE, "started"), loki_line(ended - timedelta(seconds=1), "order queued"))
+
+    read = source.log_events("worker", ended - MINUTE, ended + timedelta(seconds=10))
+    ending = why_ended(ended, None, 1, False, [LogAnswer(source.covers, read.events, read.complete_since, complete_until=read.complete_until)])
+
+    assert ("app_error" in ending.ruled_out) is arrived
+    assert arrived or ending.unknown["app_error"] == "may not have arrived yet"
 
 
 def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():

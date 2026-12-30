@@ -36,7 +36,8 @@ CAUSES = {
     "segmentation fault": (139, False, {"app_error": -.5}, None),
 }
 LOGS = {"both": ("ok", "ok"), "no host log": ("unread", "ok"), "no application log": ("ok", "unread"), "none": ("unread", "unread"),
-        "part of the host log": ("partial", "ok"), "host log from after the exit": ("late", "ok")}
+        "part of the host log": ("partial", "ok"), "host log from after the exit": ("late", "ok"),
+        "last application lines on their way": ("ok", "arriving")}
 LATER = ("down", "again by the platform", "again by hand", "loop")
 
 
@@ -50,6 +51,8 @@ class Log:
     def log_events(self, service, start, end):
         if self.mode == "unread":
             raise OSError("down")
+        if self.mode == "arriving":
+            return LogRead([], start, {}, complete_until=self.end - S)
         since = {"ok": start, "partial": None, "late": self.end + 20 * S}[self.mode]
         return LogRead([e for e in self.events if start <= e.at <= end and (self.mode != "late" or e.at >= since)], since, {})
 

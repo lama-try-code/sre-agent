@@ -52,7 +52,11 @@ class LogAnswer:
     events: list[LogEvent] = field(default_factory=list)
     complete_since: datetime | None = None
     why: WhyOpen | None = None  # set when it was not read
-    unclear: list[LogEvent] = field(default_factory=list)  # as in LogRead
+    unclear: list[LogEvent] = field(default_factory=list)  # these two as in LogRead
+    complete_until: datetime | None = None
+
+    def arriving(self, at: datetime) -> bool:
+        return self.complete_until is not None and self.complete_until < at
 
 
 @dataclass(frozen=True)
@@ -104,7 +108,7 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
 
     def absent(kind: LogEventKind) -> bool:
         return kind not in seen and kind not in unclear and any(
-            kind in a.covers and a.complete_since and a.complete_since <= since(kind) for a in answers if not a.why)
+            kind in a.covers and a.complete_since and a.complete_since <= since(kind) and not a.arriving(ended_at) for a in answers if not a.why)
 
     if exit_code not in (None, SIGKILL_CODE) or "kill_requested" in seen:
         oom_flag = False  # the kernel kills with SIGKILL: it was another process of the service
@@ -140,14 +144,14 @@ def why_ended(ended_at: datetime | None, run_start: datetime | None, exit_code: 
     implied = {"stopped": ("stop_requested",), "oom_killed": ("out_of_memory", "host_out_of_memory")}.get(state, ())
     unknown: dict[ServiceFact, WhyOpen] = {}
     if state == "exited":
-        unknown = {k: "holds a line that is not clear" if k in unclear else _why_open(k, answers) for k in possible if k not in seen and k not in ruled_out} or {"exited": "no trace found"}
+        unknown = {k: "holds a line that is not clear" if k in unclear else _why_open(k, answers, ended_at) for k in possible if k not in seen and k not in ruled_out} or {"exited": "no trace found"}
     return Ending(state, seen, [k for k in ruled_out if k not in implied], unknown)
 
 
-def _why_open(kind: LogEventKind, answers: list[LogAnswer]) -> WhyOpen:
+def _why_open(kind: LogEventKind, answers: list[LogAnswer], ended_at: datetime) -> WhyOpen:
     """With several logs, what stands in the way of the one a person can do most about."""
-    order: tuple[WhyOpen, ...] = ("not allowed to read", "could not be read", "does not reach back far enough", "no trace found")
-    whys = [a.why or ("does not reach back far enough" if a.complete_since else "no trace found") for a in answers if kind in a.covers]
+    order: tuple[WhyOpen, ...] = ("not allowed to read", "could not be read", "may not have arrived yet", "does not reach back far enough", "no trace found")
+    whys = [a.why or ("may not have arrived yet" if a.arriving(ended_at) else "does not reach back far enough" if a.complete_since else "no trace found") for a in answers if kind in a.covers]
     return min(whys, key=order.index, default="not connected")
 
 
@@ -163,6 +167,7 @@ def open_branch(service: str, what: ServiceFact, why: WhyOpen, at: datetime | No
         "could not be read": f"Find out why it could not be read, then read {about}",
         "does not reach back far enough": f"Find an older copy of {about}",
         "holds a line that is not clear": f"Read {about}: a line there may be about this, and code cannot tell",
+        "may not have arrived yet": f"Wait a minute, then read {about} again: its last lines may still be on their way",
         "no trace found": f"Look for another source: nothing was found in {about}, and it may be incomplete",
     }.get(why, f"Read {about}"))
 

@@ -31,7 +31,7 @@ ServiceFact = LogEventKind | Literal[
     "running", "exited", "stopped", "killed", "crashed", "oom_killed", "restarting", "restarted", "unhealthy",
     "paused", "created", "dead", "removing", "began"]
 # Why a branch is neither confirmed nor ruled out.
-WhyOpen = Literal["not connected", "not allowed to read", "could not be read", "does not reach back far enough", "not checked", "no trace found", "holds a line that is not clear"]
+WhyOpen = Literal["not connected", "not allowed to read", "could not be read", "does not reach back far enough", "not checked", "no trace found", "holds a line that is not clear", "may not have arrived yet"]
 
 
 def split_words(identifier: str) -> str:

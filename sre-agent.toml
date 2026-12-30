@@ -32,7 +32,7 @@ containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1", redis
 
 [sources.prometheus]
 url = "http://127.0.0.1:19090"
-jobs = { api = "api", worker = "worker" }
+jobs = { api = "api", worker = "worker", redis = "redis", postgres = "postgres" }
 
 # The host's own log: it shows why a container ended, which its exit code does not. Without one, a service that ended is
 # reported without a Root Cause. This one is for Docker Desktop on Windows; it is read, never changed.

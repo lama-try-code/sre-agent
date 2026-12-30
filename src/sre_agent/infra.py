@@ -82,6 +82,7 @@ class LogRead:
     complete_since: datetime | None
     raw: Any  # the matching lines, masked
     unclear: list[LogEvent] = field(default_factory=list)  # lines that may be such an event: they prove nothing, and rule nothing out
+    complete_until: datetime | None = None  # later lines may still be on their way; None when the source has them at once
 
 
 @runtime_checkable
@@ -169,7 +170,7 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
                 answers.append(LogAnswer(source.covers, why=why_not(e)))
                 problems[f"{name} {service}: {why_not(e)}: {e}"] = why_not(e)
             else:
-                answers.append(LogAnswer(source.covers, read.events, read.complete_since, unclear=read.unclear))
+                answers.append(LogAnswer(source.covers, read.events, read.complete_since, unclear=read.unclear, complete_until=read.complete_until))
                 raw[name] = read.raw
         return answers, raw, problems
 
@@ -300,7 +301,8 @@ def build_infra_tools(adapters: dict[str, Any], alert_start: datetime, last_aler
             for e in sorted((e for a in answers for e in a.events), key=lambda e: e.at):  # counted: a log can hold thousands
                 at = e.at.isoformat(timespec="seconds")
                 found[e.kind] = {"count": found.get(e.kind, {"count": 0})["count"] + 1, "last": at}
-            complete = {k for k in KINDS for a in answers if not a.why and k in a.covers and a.complete_since and a.complete_since <= start}
+            complete = {k for k in KINDS for a in answers if not a.why and k in a.covers and a.complete_since and a.complete_since <= start
+                        and not (a.complete_until and a.complete_until < alert_start)}
             complete -= {e.kind for a in answers for e in a.unclear}
             data = {"since": start.isoformat(timespec="seconds"), "events": found,
                     "did_not_happen": [k for k in KINDS if k in complete and k not in found],
