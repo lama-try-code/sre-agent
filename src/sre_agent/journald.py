@@ -75,7 +75,7 @@ def kernel_events(line: str, container: Container, at: datetime) -> list[LogEven
     """The same for a line of the kernel's log.
 
     shortcut: only the summary line that Linux 5.0 and later write per kill (mm/oom_kill.c). After 10 kills within 5 s the
-    kernel leaves it out, and a limit set on a group around the container is neither kind, so it is only in raw."""
+    kernel leaves it out, and a limit set on a group around the container is neither kind: [] then, and the log rules neither out."""
     if not line.startswith("oom-kill:"):
         return None
     said = dict(re.findall(r"(\w+)=([^,]*)", line))
@@ -89,6 +89,11 @@ def kernel_events(line: str, container: Container, at: datetime) -> list[LogEven
     else:
         return []
     return [LogEvent(kind=kind, at=at, detail=excerpt(f"kernel killed {said.get('task')} (pid {said.get('pid')}), {said['constraint']}"))]
+
+
+def not_clear(at: datetime) -> list[LogEvent]:
+    """A kill by the kernel that is neither kind for certain."""
+    return [LogEvent(kind="out_of_memory", at=at), LogEvent(kind="host_out_of_memory", at=at)]
 
 
 def _journalctl(args: list[str]) -> tuple[int, str, str]:
@@ -135,12 +140,15 @@ class JournaldSource:
                      *(log[0][0] for log in (docker_log, kernel_log) if len(log) >= MAX_ENTRIES)])
         events: list[LogEvent] = []
         raw = []
+        unclear: list[LogEvent] = []
         for log, read in ((docker_log, docker_events), (kernel_log, kernel_events)):
             for at, line in log:
                 if (found := read(line, container, at)) is not None and start <= at <= end:
+                    if not found and read is kernel_events:
+                        unclear += not_clear(at)
                     events += [e for e in found if start <= e.at <= end]
                     raw.append({"at": at.isoformat(), "message": mask(line)})
-        return LogRead(sorted(events, key=lambda e: e.at), since if docker_intact and kernel_intact else None, raw)
+        return LogRead(sorted(events, key=lambda e: e.at), since if docker_intact and kernel_intact else None, raw, unclear)
 
     def _read(self, match: list[str], start: datetime | None, end: datetime, limit: int) -> tuple[list[tuple[datetime, str]], bool]:
         """The newest entries, oldest first, and whether every journal file could be read."""

@@ -24,7 +24,14 @@ from langgraph.graph.message import add_messages
 from pydantic import ValidationError
 
 from sre_agent.alert import Alert, without_lone_surrogates
-from sre_agent.gate import apply_gate, onset_on, undocumented
+from sre_agent.gate import (
+    apply_gate,
+    failed_first,
+    onset_on,
+    order_unclear,
+    to_check_first,
+    undocumented,
+)
 from sre_agent.infra import SYMPTOMS, Reading, build_infra_tools, why_not
 from sre_agent.knowledge import (
     KnowledgeSource,
@@ -58,6 +65,7 @@ class TriageConfig:
     infra_prompt: str | None = None
     knowledge_prompt: str | None = None
     onset: dict[str, Any] = field(default_factory=dict)  # OnsetLimits for every service, and tables per service
+    depends_on: dict[str, list[str]] = field(default_factory=dict)  # which services each one cannot work without
 
 
 # Tool rounds one Specialist may take for one Hypothesis before it must answer.
@@ -270,6 +278,10 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                                      if onset == "unknown" else f"The symptom was seen {onset}.")
             elif asked.state_or_change in UNEXPLAINED:  # true, but only a clue; the Supervisor must not stop here
                 finding = finding.model_copy(update={"rationale": f"Why it ended is not proven, so this cannot be the Root Cause. {finding.rationale}"})
+            elif first := failed_first(board, asked, config.depends_on):
+                finding = finding.model_copy(update={"rationale": f"It depends on {' and '.join(first)}, which failed before it, so this cannot be the Root Cause. {finding.rationale}"})
+            elif others := order_unclear(board, asked, config.depends_on):
+                finding = finding.model_copy(update={"rationale": f"Nothing shows whether it or {' and '.join(others)} failed first, so this cannot be the Root Cause. {finding.rationale}"})
         if NO_PRECEDENT in results and not any(r.startswith(("[", "{")) for r in results) and not finding.rationale.startswith("No Precedent"):
             finding = finding.model_copy(update={"rationale": f"No Precedent. {finding.rationale}"})
         if specialist == "knowledge" and (ids := settled_by(finding, [c for c in citations if c.id in citable], board)):
@@ -284,7 +296,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         problem, holding = line_problem(finding, final_json(reply).get("sign"), readable, board, services)
         if problem and not out_of_time():
             problems.append(f"knowledge: refused the Runbook line: {problem}")
-            options = "".join(f"\n{line}" for line in fitting_lines(finding.service, readable, board))
+            options = "".join(f"\n{line}" for line in fitting_lines(finding, readable, board))
             offer = f"\n\nLines that do not contradict the Evidence; copy the one that fits, or answer inconclusive if none does:{options}" if options else ""
             retry = [*messages, HumanMessage(f"Your answer was refused: {problem}. Your tools are closed. Decide the verdict again from the line that fits, and reply with only the final JSON.{offer}")]
             ids = {e.id for e in board}
@@ -400,14 +412,26 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         return asked.model_copy(update={"rationale": "Specialist tools are not implemented yet."})
 
     def passed(findings: list[Finding], board: list[Evidence], citations: list[Citation]) -> bool:
-        return any(g.label == "passed" for g in apply_gate(findings, board, citations))
+        return any(g.label == "passed" for g in apply_gate(findings, board, citations, config.depends_on))
+
+    def to_document(findings: list[Finding], board: list[Evidence]) -> list[Finding]:
+        """Not one that is held back for another service: no documentation can make it pass."""
+        return [f for f in undocumented(findings) if not failed_first(board, f, config.depends_on) and not order_unclear(board, f, config.depends_on)]
 
     def documentation(state: State) -> dict:
         """The fixed Knowledge step (ADR-0003): every Hypothesis that Evidence supports is checked against
-        Reviewed Documentation, whether or not the Supervisor thinks of it."""
+        Reviewed Documentation, whether or not the Supervisor thinks of it. Before that, what failed first is tested."""
         calls, findings, messages = state["specialist_calls"], [], []
         board, citations, raw = list(state["board"]), list(state["citations"]), {}
-        for supported in undocumented(state["findings"]):
+        for service, symptom in to_check_first(state["findings"], board, config.depends_on):
+            if out_of_time() or calls >= config.max_specialist_calls:
+                break
+            calls += 1
+            finding = ask_specialist(Finding(specialist="infra", hypothesis=f"{service} {symptom}", service=service, state_or_change=symptom,
+                                             verdict="inconclusive", rationale=""), board, citations, raw)
+            findings.append(finding)
+            messages.append(HumanMessage(f"Finding of the Infra Specialist: {with_entries(finding, board, citations)}"))
+        for supported in to_document([*state["findings"], *findings], board):
             if out_of_time() or calls >= config.max_specialist_calls or passed([*state["findings"], *findings], board, citations):
                 break
             calls += 1
@@ -415,7 +439,8 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
                 "specialist": "knowledge", "verdict": "inconclusive", "evidence_ids": [], "rationale": ""}), board, citations, raw)
             findings.append(finding)
             messages.append(HumanMessage(f"Finding of the Knowledge Specialist: {with_entries(finding, board, citations)}"))
-        return {"messages": messages, "findings": findings, "specialist_calls": calls, "citations": citations[len(state["citations"]):]}
+        return {"messages": messages, "findings": findings, "specialist_calls": calls, "board": board[len(state["board"]):],
+                "citations": citations[len(state["citations"]):], "raw": raw}
 
     def after_findings(state: State) -> str:
         if passed(state["findings"], state["board"], state["citations"]):
@@ -424,7 +449,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
             return "time"
         if state["specialist_calls"] >= config.max_specialist_calls:
             return "limit"
-        if "knowledge" in enabled and undocumented(state["findings"]):
+        if "knowledge" in enabled and (to_document(state["findings"], state["board"]) or to_check_first(state["findings"], state["board"], config.depends_on)):
             return "documentation"
         return "supervisor"
 
@@ -447,7 +472,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
     graph.add_edge(START, "supervisor")
     graph.add_conditional_edges("supervisor", after_supervisor, ["specialists", "time", END])
     graph.add_conditional_edges("specialists", after_findings, ["passed", "time", "limit", "documentation", "supervisor"])
-    graph.add_conditional_edges("documentation", after_findings, ["passed", "time", "limit", "supervisor"])
+    graph.add_conditional_edges("documentation", after_findings, ["passed", "time", "limit", "documentation", "supervisor"])  # again when what it tested depends on another
     graph.add_edge("passed", END)
     graph.add_edge("limit", END)
     graph.add_edge("time", END)
@@ -461,7 +486,7 @@ def triage(alerts: list[Alert], config: TriageConfig, *, model: BaseChatModel, a
         # each Specialist call costs two steps; leave headroom so the call limit, not recursion, ends a loop
         {"recursion_limit": 2 * config.max_specialist_calls + 10},
     )
-    gate = apply_gate(final["findings"], final["board"], final["citations"])
+    gate = apply_gate(final["findings"], final["board"], final["citations"], config.depends_on)
     accepted = next((g for g in gate if g.label == "passed"), None)
     return TriageReport(
         alert_titles=[a.title for a in alerts],

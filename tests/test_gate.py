@@ -577,7 +577,7 @@ def test_the_same_stop_gets_the_same_verdict_whenever_it_is_triaged(sources, tri
     assert report.root_cause == "api stopped"
 
 
-def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sources_any_exit):
+def test_a_crash_loop_read_while_the_service_is_up_is_no_root_cause_without_its_exit_code(sources_any_exit):
     # as Docker reports it between two crashes: running, exit code back to 0, healthy
     down, up_again = _minutes(-1.4, -1.2, -0.6), _minutes(-1.3, -0.9, -0.1)
     sources = sources_any_exit | {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
@@ -585,6 +585,6 @@ def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sour
 
     report = run(sources, ask("infra", "api restarted", "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
-    assert report.root_cause == "api crashed"
-    assert report.evidence[0].data["state"] == "restarting"
+    assert report.root_cause is None  # it may have ended with 0
+    assert (report.evidence[0].data["state"], report.evidence[0].data["ended_as"]) == ("restarting", "exited")
     assert report.evidence[0].data["exit_code"] is None  # the 0 is not from the crash

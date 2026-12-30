@@ -73,7 +73,19 @@ def triage_config(cfg: dict) -> TriageConfig:
         infra_prompt=_prompt(cfg, "infra"),
         knowledge_prompt=_prompt(cfg, "knowledge"),
         onset=cfg.get("onset", {}),
+        depends_on=_dependencies(cfg),
     )
+
+
+def _dependencies(cfg: dict) -> dict[str, list[str]]:
+    """The [depends_on] section. A misspelled service would silently name the wrong Root Cause."""
+    known = {name for source in cfg.get("sources", {}).values() for names in source.values() if isinstance(names, dict) for name in names}
+    depends_on = cfg.get("depends_on", {})
+    if any(not isinstance(needed, list) for needed in depends_on.values()):
+        raise ValueError("depends_on: write a list of services, as in worker = [\"redis\"]")
+    if unknown := {*depends_on, *(name for needed in depends_on.values() for name in needed)} - known:
+        raise ValueError(f"depends_on: {sorted(unknown)} not among the configured services {sorted(known)}")
+    return depends_on
 
 
 def _prompt(cfg: dict, agent: str) -> str | None:

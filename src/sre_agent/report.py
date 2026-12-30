@@ -31,7 +31,7 @@ ServiceFact = LogEventKind | Literal[
     "running", "exited", "stopped", "killed", "crashed", "oom_killed", "restarting", "restarted", "unhealthy",
     "paused", "created", "dead", "removing", "began"]
 # Why a branch is neither confirmed nor ruled out.
-WhyOpen = Literal["not connected", "not allowed to read", "could not be read", "does not reach back far enough", "not checked", "no trace found"]
+WhyOpen = Literal["not connected", "not allowed to read", "could not be read", "does not reach back far enough", "not checked", "no trace found", "holds a line that is not clear"]
 
 
 def split_words(identifier: str) -> str:
@@ -164,7 +164,8 @@ class GateResult(BaseModel):
     state: str
     verdict: Verdict
     label: Literal["passed", "suspected, no documentation", "suspected, not confirmed by documentation",
-                   "suspected, not shown to be new", "suspected, why it ended is not proven", "lead, no evidence", "contradicted, findings disagree"]
+                   "suspected, not shown to be new", "suspected, why it ended is not proven", "suspected, a service it depends on failed first",
+                   "suspected, which service failed first is not clear", "lead, no evidence", "contradicted, findings disagree"]
     evidence_ids: list[str]
     citation_ids: list[str]
 

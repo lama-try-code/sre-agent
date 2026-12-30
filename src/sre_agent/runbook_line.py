@@ -7,7 +7,9 @@ from collections.abc import Iterable
 from typing import Any
 
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, split_words
-from sre_agent.tree import ENDED, SIGKILL_CODE, standing
+from sre_agent.tree import ENDED, SIGKILL_CODE, UNEXPLAINED, standing
+
+PROVEN_ENDS = set(ENDED) - set(UNEXPLAINED)
 
 # How Runbooks write a state or how a service ended, in split_words() form.
 _STATES = {"out of memory": "oom_killed", "oom killed": "oom_killed", "restarting": "restarting", "restarted": "restarting",
@@ -44,21 +46,21 @@ def line_problem(finding: Finding, sign: Any, readable: list[Citation], board: l
     lines = next(iter(holding.values()))
     if lines and all(map(_introduces, lines)):
         return "that line only introduces a list; copy the item under it that fits the Evidence", finding.citation_ids
-    entries = [e for e in standing(board) if e.args.get("service") == finding.service and "exit_code" in e.data]
+    entry = _reading(finding, board)
     # Documentation about another state is how a wrong Hypothesis is refuted. A state the Evidence shows cannot be.
     if finding.verdict == "supported" or any(e.onset_of(finding) for e in board):
         for line in lines:
-            if others := {s for s in services if s != finding.service and _marks(line, s)} if not _marks(line, finding.service) else ():
+            if others := {s for s in services if s != finding.service and _marks(line, s)} if not _names(line, finding.service) else ():
                 return f"that line is about {' and '.join(sorted(others))}, not {finding.service}; choose the line that fits the Evidence", finding.citation_ids
-            if problem := _contradiction(line, entries[-1] if entries else None):
+            if problem := _contradiction(line, entry):
                 return problem, finding.citation_ids
         # Any true line contradicts nothing, even "Owner: ...". A document that sorts causes by exit code has the sign there.
         sources = {c.source for c in readable if c.id in holding}
         deciding = {c.id for c in readable if c.source in sources and _sorts_by_exit_code(c)}
-        code = entries[-1].data["exit_code"] if entries else None
+        code = entry.data["exit_code"] if entry else None
         if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and any(code in _codes(_plain(c.quote)) for c in readable if c.id in deciding):
             return f"that line is about any other exit code, but the section has a line for exit code {code}; choose that one", finding.citation_ids
-        if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and not _ended_by_itself(entries[-1] if entries else None):
+        if any(_ANY_OTHER_CODE.search(_plain(line)) for line in lines) and not _ended_by_itself(entry):
             return "that line is about a service that ended by itself, which the Evidence does not show", finding.citation_ids
         if deciding and not deciding & holding.keys():
             return "that line is not in the section that tells the causes apart; choose the line there that fits the Evidence", finding.citation_ids
@@ -69,12 +71,13 @@ def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence
     """The sections, in a document the Finding cites, that list the exit code of the state the Evidence shows, or that have a
     line for any other code when the logs prove a crash. Whether two values are the same is not left to a model: a small one
     gave every Verdict on one line. None: its own Verdict counts."""
-    # the latest reading only: 137 fits a stop, a kill and out of memory alike, and an earlier one may have had less of the log
-    entry = next((e for e in reversed(standing(board)) if e.args.get("service") == finding.service and "exit_code" in e.data), None)
-    if entry is None or entry.onset_of(finding) != "new":
+    entry = _reading(finding, board)
+    if entry is None or entry.onset_of(finding) != "new" or entry.data["exit_code"] is None:
         return []
-    code, crashed = entry.data["exit_code"], finding.state_or_change == "crashed"  # while it restarts, the platform gives no code
-    if code is None and not crashed:
+    code = entry.data["exit_code"]
+    crashed = finding.state_or_change == "crashed"
+    # with another service down as well, a document that sends the reader there is a reason to refute, so the Verdict stays the model's
+    if crashed and any(s in e.symptoms for e in standing(board) if e.args.get("service") != finding.service and "exit_code" in e.data for s in ENDED):
         return []
     if "no precedent" in finding.rationale.casefold() or NO_USABLE_ANSWER in finding.rationale:  # a reason may stand before it
         return []
@@ -85,10 +88,20 @@ def settled_by(finding: Finding, citations: list[Citation], board: list[Evidence
                     and not _contradiction(line, entry) for line in _lines(c.quote))]
 
 
-def fitting_lines(service: str, readable: list[Citation], board: list[Evidence]) -> list[str]:
+def _reading(finding: Finding, board: list[Evidence]) -> Evidence | None:
+    """The reading of the service's state to compare with: the latest, as 137 fits a stop, a kill and out of memory alike and an
+    earlier one may have had less of the log. An earlier one that shows the claimed state, when the latest shows no proven end:
+    a log can fail on the second read, and a service can be up again. That disproves nothing."""
+    readings = [e for e in standing(board) if e.args.get("service") == finding.service and "exit_code" in e.data]
+    if readings and not PROVEN_ENDS & readings[-1].symptoms.keys():
+        return next((e for e in reversed(readings) if e.onset_of(finding)), readings[-1])
+    return readings[-1] if readings else None
+
+
+def fitting_lines(finding: Finding, readable: list[Citation], board: list[Evidence]) -> list[str]:
     """What to choose from after a refusal: the lines listed next to the exit codes, without those the Evidence contradicts;
     only the ones that name its exit code or its state when there are any. The choice stays the Specialist's."""
-    entry = next((e for e in reversed(standing(board)) if e.args.get("service") == service and "exit_code" in e.data), None)
+    entry, service = _reading(finding, board), finding.service
     listed = [line for c in readable if _sorts_by_exit_code(c) for block in re.split(r"\n\s*\n", c.quote) if _codes(_plain(block))
               for line in _lines(block) if not _introduces(line) and not _contradiction(line, entry)
               and not (_ANY_OTHER_CODE.search(_plain(line)) and entry and (entry.data["exit_code"] in _codes(_plain(c.quote)) or not _ended_by_itself(entry)))]
@@ -102,6 +115,10 @@ def _ended_by_itself(entry: Evidence | None) -> bool:
 
 def _codes(text: str) -> set[int]:
     return {int(n) for m in _EXIT_CODE.finditer(text) for n in re.findall(r"\d+", m.group(1))}
+
+
+def _names(line: str, service: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(split_words(service).casefold())}(?!\w)", _plain(line).casefold()))
 
 
 def _marks(line: str, service: str) -> bool:

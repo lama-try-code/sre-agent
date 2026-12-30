@@ -1,6 +1,7 @@
 """The Runbook line behind a Knowledge Verdict exists and fits the Evidence (#31)."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from sre_agent.gate import apply_gate
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.report import NO_USABLE_ANSWER, Citation, Evidence, Finding, OpenBranch
 from sre_agent.runbook_line import fitting_lines, line_problem, settled_by
-from sre_agent.tree import standing, without_root_cause
+from sre_agent.tree import ENDED, standing, without_root_cause
 from sre_agent.triage import TriageConfig, triage
 
 RUNBOOK = (Path(__file__).parent / "fixtures/runbook_service_unreachable.md").read_text(encoding="utf-8")  # an earlier version, so that a new one does not change these tests
@@ -174,7 +175,8 @@ def test_the_runbooks_table_tells_a_stop_from_a_kill():
     (LOOPING, ["Restarting"], ["Exited (0)", "Exited (137)", "Any other number"]),
 ])
 def test_after_a_refusal_the_lines_that_can_fit_are_offered(board, there, gone):
-    offered = "\n".join(fitting_lines("api", whole_runbook(), [board])).replace("`", "")
+    claim = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change=next(iter(board.symptoms)), verdict="supported", rationale="")
+    offered = "\n".join(fitting_lines(claim, whole_runbook(), [board])).replace("`", "")
 
     assert all(t in offered for t in there) and not any(g in offered for g in gone)
 
@@ -315,7 +317,7 @@ UNPROVEN = evidence("exited", 1)
 
 @pytest.mark.parametrize(("board", "claimed", "quote", "rationale", "settled"), [
     (CRASHED, "crashed", BY_CODE, "", True),
-    (LOOPING, "crashed", BY_CODE, "", True),  # while it restarts, the platform gives no exit code
+    (LOOPING, "crashed", BY_CODE, "", False),  # without an exit code there is nothing to look up
     (UNPROVEN, "crashed", BY_CODE, "", False),  # the logs do not prove a crash
     (UNPROVEN, "exited", BY_CODE, "", False),
     (STOPPED, "crashed", BY_CODE, "", False),
@@ -337,6 +339,7 @@ def test_a_proven_crash_fits_the_line_for_any_other_exit_code_whatever_the_model
     ("`api crashed`: the error below it says why.", False),
     ("`api crashed` or `worker crashed`: the error below it says why.", False),
     ("`crashed`: the `worker` may wait for it.", False),
+    ("`worker crashed`: the error below it says why. An error about `api` points there.", False),
 ])
 def test_a_line_about_another_service_is_refused(line, refused):
     said = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change="crashed", verdict="supported",
@@ -346,3 +349,83 @@ def test_a_line_about_another_service_is_refused(line, refused):
     problem, _ = line_problem(said, line, [section], [CRASHED], ["api", "worker"])
 
     assert (problem is not None and "about worker, not api" in problem) == refused
+
+
+RUNNING_AGAIN = evidence("running", None).model_copy(update={"symptoms": {}})
+
+
+@pytest.mark.parametrize(("later", "passing"), [
+    (UNPROVEN, True),  # its log could not be read the second time
+    (RUNNING_AGAIN, True),
+    (STOPPED, False),  # disproves it
+])
+def test_a_later_reading_that_knows_less_does_not_take_the_proof_away(later, passing):
+    board = [CRASHED, later.model_copy(update={"id": "E2"})]
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=BY_CODE)
+    said = [Finding(specialist=who, hypothesis="api crashed", service="api", state_or_change="crashed", verdict=verdict, evidence_ids=["E1"],
+                    citation_ids=["C1"], rationale="") for who, verdict in (("infra", "supported"), ("knowledge", "refuted"))]
+
+    assert ("passed" in [g.label for g in apply_gate(said, board, [section])]) == passing
+
+
+BEFORE, AFTER = "2026-12-28T09:00:00+00:00", "2026-12-28T09:30:00+00:00"
+HELD_BACK = "suspected, a service it depends on failed first"
+UNCLEAR = "suspected, which service failed first is not clear"
+
+
+def reading_of(service, state, exit_code, finished_at, onset="new", **over):
+    symptoms = {state if state in ENDED else "crashed": onset} if state != "running" else {}
+    data = {"ended_as": "crashed"} if state == "restarting" else {}
+    return evidence(state, exit_code, finished_at=finished_at, **data).model_copy(update={"id": "E2", "args": {"service": service}, "symptoms": symptoms} | over)
+
+
+@pytest.mark.parametrize(("others", "label"), [
+    ([reading_of("redis", "stopped", 0, BEFORE)], HELD_BACK),
+    ([reading_of("redis", "exited", 1, BEFORE)], HELD_BACK),  # that it was down is enough
+    ([reading_of("redis", "stopped", 0, BEFORE, "long before the Alert")], HELD_BACK),
+    ([reading_of("redis", "stopped", 0, BEFORE, "unknown")], HELD_BACK),
+    ([reading_of("redis", "stopped", 0, BEFORE), reading_of("redis", "exited", 0, BEFORE, id="E3")], HELD_BACK),  # its log failed the second time
+    ([reading_of("redis", "stopped", 0, BEFORE), reading_of("redis", "running", None, BEFORE, id="E3")], HELD_BACK),  # started again since
+    ([reading_of("redis", "stopped", 137, AFTER, confirmed={"stop_requested": datetime.fromisoformat(BEFORE)})], HELD_BACK),
+    ([reading_of("redis", "restarting", 1, AFTER)], HELD_BACK),  # a loop, and nothing says when it began
+    ([reading_of("redis", "restarting", 1, AFTER, began_at=datetime.fromisoformat(AFTER))], "passed"),
+    ([reading_of("redis", "stopped", 0, AFTER)], "passed"),
+    ([reading_of("redis", "running", None, BEFORE)], "passed"),
+    ([reading_of("redis", "stopped", 0, None)], "passed"),
+    ([reading_of("redis", "running", None, None), reading_of("worker", "stopped", 0, BEFORE, id="E3")], "passed"),  # api does not need the worker
+    ([], UNCLEAR),  # nobody could read it
+    ([reading_of("redis", "paused", 0, None, symptoms={"paused": "unknown"})], UNCLEAR),
+    ([reading_of("redis", "running", None, None, symptoms={"unhealthy": "unknown"})], UNCLEAR),
+])
+def test_a_crash_is_not_the_root_cause_when_a_service_it_depends_on_failed_first(others, label):
+    crash = evidence("crashed", 1, finished_at="2026-12-28T09:10:00+00:00")
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=BY_CODE)
+    said = [Finding(specialist=who, hypothesis="api crashed", service="api", state_or_change="crashed", verdict="supported",
+                    evidence_ids=["E1"], citation_ids=["C1"], rationale="") for who in ("infra", "knowledge")]
+
+    assert [g.label for g in apply_gate(said, [crash, *others], [section], {"api": ["redis"]})] == [label]
+
+
+@pytest.mark.parametrize(("redis_stopped", "labels"), [
+    ("2026-12-28T08:50:00+00:00", [HELD_BACK, "passed"]),
+    ("2026-12-28T09:10:00+00:00", [UNCLEAR, UNCLEAR]),  # the loop's record can begin with a restart that had another reason
+    ("2026-12-28T09:40:00+00:00", ["passed", "passed"]),
+])
+def test_what_failed_during_a_crash_loop_is_neither_blamed_nor_cleared(redis_stopped, labels):
+    loop = evidence("restarting", 1, ended_as="crashed", finished_at=AFTER).model_copy(update={"began_at": datetime.fromisoformat(BEFORE), "symptoms": {"crashed": "new"}})
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote="Read the log.")
+    said = [Finding(specialist=who, hypothesis=f"{service} {state}", service=service, state_or_change=state, verdict="supported", evidence_ids=[e],
+                    citation_ids=["C1"], rationale="") for service, state, e in (("api", "crashed", "E1"), ("redis", "stopped", "E2")) for who in ("infra", "knowledge")]
+
+    gate = apply_gate(said, [loop, reading_of("redis", "stopped", 0, redis_stopped)], [section], {"api": ["redis"]})
+
+    assert [g.label for g in gate] == labels
+
+
+@pytest.mark.parametrize("quote", [BY_CODE, BY_CODE + "\n- `Exited (1)`: a wrong setting."])
+def test_a_second_service_that_ended_leaves_the_crash_to_the_models_verdict(quote):
+    said = Finding(specialist="knowledge", hypothesis="", service="api", state_or_change="crashed", verdict="refuted",
+                   evidence_ids=["E1"], citation_ids=["C1"], rationale="")
+    section = Citation(id="C1", tool="read_document", timestamp=fx.ALERT_START, kind="runbook", source="r.md", heading="h", quote=quote)
+
+    assert settled_by(said, [section], [CRASHED, STOPPED.model_copy(update={"id": "E2", "args": {"service": "redis"}})]) == []

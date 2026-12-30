@@ -175,6 +175,16 @@ def test_the_kernels_line_says_whose_memory_ran_out(tmp_path, line, expected):
     assert kinds(linux.log_events("worker", START, END)) == expected
 
 
+def test_a_kill_for_the_limit_of_a_group_around_the_container_leaves_only_out_of_memory_open(tmp_path):
+    line = OOM.format("CONSTRAINT_MEMCG", "x", "oom_memcg=/team,", f"/team/{CONTAINER['id']}")
+
+    for source in (desktop(tmp_path, CONTAINER, [EARLIER, vm_line(at("09:10:00"), line, "kmsg")]),
+                   journal(CONTAINER, [OLD_DOCKER_LINE], [entry(at("09:10:00"), line)])):
+        read = source.log_events("worker", START, END)
+        assert ({(e.kind, e.at) for e in read.unclear}, len(read.raw)) == ({(k, at("09:10:00")) for k in ("out_of_memory", "host_out_of_memory")}, 1)
+        assert read.complete_since < at("09:10:00")  # it says nothing about a stop or a kill
+
+
 def test_docker_shutting_down_is_a_stop_request_without_an_api_call(tmp_path):
     line = dockerd_line(at("09:10:01"), "ShouldRestart failed, container will not be restarted", CONTAINER["id"],
                         ' daemonShuttingDown=true exitStatus="{0 2026-12-28 09:10:00.5 +0000 UTC}" hasBeenManuallyStopped=false')
@@ -490,6 +500,8 @@ def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():
     assert (event.kind, event.at, event.detail) == ("app_error", at("09:25:29.847228"), "worker crashed")
 
 
+# None: it may be the application's error or a client's text, so it proves nothing and rules nothing out.
+# Every line a review found to be read wrongly belongs here.
 @pytest.mark.parametrize(("line", "is_error"), [
     ('{"level": "ERROR", "message": "x"}', True),
     ('{"severity": "critical", "msg": "x"}', True),
@@ -498,8 +510,8 @@ def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():
     ('level=info msg="ERROR is only a word here"', False),
     ("2026-12-28 09:10:00,123 ERROR [main] x", True),
     ("Traceback (most recent call last):", True),
-    ("    lambda: self._connect(), lambda error: self.disconnect(error)", False),
-    ("0 errors", False),
+    ("    lambda: self._connect(), lambda error: self.disconnect(error)", None),
+    ("0 errors", None),
     ('{"level": "error", "msg": "cut o', True),
     ("ERROR unknown log level: 3", True),
     ("ERROR bad filter 'level=info'", True),
@@ -508,19 +520,58 @@ def test_a_recorded_crash_is_one_error_not_one_per_line_of_its_traceback():
     ('time="2026-12-28 09:10:00" ERROR x', True),
     ("[TRACE-ID 12] ERROR x", True),
     ('time=t level=error msg="GET /orders failed"', True),
-    ("counts ERROR=0 WARN=3", False),
-    ('GET /search?q=severity:error', False),
-    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET / HTTP/1.1" 200 9 "-" "level=error ERROR"', False),
+    ("counts ERROR=0 WARN=3", None),
+    ('GET /search?q=severity:error', None),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET / HTTP/1.1" 200 9 "-" "level=error ERROR"', None),
     ('INFO:     172.18.0.1:51234 - "GET /orders/ERROR HTTP/1.1" 404 Not Found', False),
-    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /orders/ERROR HTTP/1.1" 404 9', False),
-    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /logs?level=error HTTP/1.1" 200 9', False),
-    ('{"a":' * 100_000, False),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /orders/ERROR HTTP/1.1" 404 9', None),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "GET /logs?level=error HTTP/1.1" 200 9', None),
+    ('{"a":' * 100_000, None),
+    ('{"remote_user": "ERROR", "request": "GET / HTTP/1.1", "status": 401}', None),
+    ('{"remote_user": "ERROR", "request": "GET / HTTP', None),
+    ('{"log": {"level": "error"}, "message": "x"}', True),
+    ('{"log.level": "error", "message": "x"}', True),
+    ('{"message": "Traceback (most recent call last): x"}', True),
+    ('172.18.0.1 - - [28/Dec/2026 09:10:00] "FOO ERROR" 400 -', None),
+    ("172.18.0.1 - - [28/Dec/2026 09:10:00] code 400, message Bad request syntax ('ERROR')", None),
+    ('172.18.0.1 - - [2026-12-28T09:10:00+00:00] "FOO ERROR" 400 1', None),
+    ('[GIN] 2026/12/28 - 09:10:00 | 404 | 1ms | 172.18.0.1 | PROPFIND "/a ERROR b"', None),
+    ("[2026-12-28 09:10:00] production.ERROR: connection refused", True),
+    ("[2026-12-28 09:10:00] production.INFO: retry after ERROR", False),
+    ("[2026-12-28 09:10:00,500: CRITICAL/MainProcess] cannot connect", True),
+    ("[2026-12-28 09:10:00,500: INFO/MainProcess] retry after ERROR reply", False),
+    ("7-ERROR-cannot open config", True),
+    ('at=ERROR msg="cannot connect"', True),
+    ('ts=1 log_level=ERROR msg="cannot connect"', True),
+    ('ts=1 levelname=ERROR msg="cannot connect"', True),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "PROPFIND / HTTP/1.1" 405 157 "-" "ERROR"', None),
+    ('172.18.0.1 - - [28/Dec/2026:09:10:00 +0000] "ERROR" 400 157 "-" "-"', None),
+    ('172.18.0.1 - ERROR [28/Dec/2026:09:10:00 +0000] "GET / HTTP/1.1" 401 1 "-" "-"', None),
+    ('{"text": "09:10 | CRITICAL | app:main:5 - x", "record": {"level": {"name": "CRITICAL", "no": 50}, "message": "x"}}', True),
+    ('{"text": "09:10 | INFO | app:main:5 - ERROR", "record": {"level": {"name": "INFO", "no": 20}, "message": "ERROR"}}', False),
+    ('{"severity_text": "ERROR", "body": "x"}', True),
+    ('{"SeverityText": "ERROR", "Body": "x"}', True),
+    ('{"msg": "ERROR db refused", "ts": 1}', True),
+    ('{"log": "2026-12-28 09:10:00 ERROR db refused\\n", "stream": "stderr"}', True),
+    ('{"levelname": "ERROR", "message": "cut o', True),
+    ('{"message": "{\\"level\\": \\"error\\"} cut o', None),
+    ('{"msg": "no such user ERROR"}', None),
+    ('ts=1 msg="handling POST /orders failed" level=error', True),
+    ('ts=1 msg="user \\" level=error" level=info', False),
+    ("2026-12-28 09:10:00 POST /orders failed: CRITICAL database unreachable", None),
+    ("2026-12-28 09:10:00 login failed for user x-ERROR-y", None),
+    ("unknown field user.ERROR: rejected", None),
+    ("no such queue [ERROR/a]", None),
+    ('{"level":30,"msg":"ERROR is not a valid coupon"}', False),
+    ('{"log": "2026-12-28 09:10:00,123 - app.worker - ERROR - x\\n", "stream": "stderr"}', True),
+    ('{"message": "app.worker ERROR x"}', True),
+    ("login failed for user ERROR", None),
 ])
 def test_an_error_is_recognised_by_what_the_line_says(line, is_error):
     read = loki_with(BEFORE, loki_line(at("09:10:00"), line)).log_events("worker", START, END)
 
-    assert kinds(read) == (["app_error"] if is_error else [])
-    assert len(read.raw) == is_error
+    assert (kinds(read), [e.kind for e in read.unclear]) == {True: (["app_error"], []), False: ([], []), None: ([], ["app_error"])}[is_error]
+    assert len(read.raw) == (is_error is not False)
 
 
 def test_two_crashes_are_two_errors_and_a_burst_is_one():

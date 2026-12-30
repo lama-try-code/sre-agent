@@ -263,8 +263,8 @@ def test_a_service_can_have_its_own_onset_limits():
     def onset(config):
         return run(build_infra_tools(slow_loop, ALERT_START, onset=config), "service_status", service="api").symptoms
 
-    assert onset({}) == {"crashed": "new", "restarted": "new"}
-    assert onset({"api": {"same_incident_gap_min": 30}}) == dict.fromkeys(("crashed", "restarted"), "long before the Alert")
+    assert onset({}) == {"exited": "new", "restarted": "new"}
+    assert onset({"api": {"same_incident_gap_min": 30}}) == dict.fromkeys(("exited", "restarted"), "long before the Alert")
 
 
 @pytest.mark.parametrize("config", [{"wroker": {"lookback_min": 5}}, {"lookback": 5}, {"lookback_min": 0}, {"api": {"lookback_min": "1h"}}])

@@ -20,6 +20,7 @@ from sre_agent.journald import (
     fields,
     identify,
     kernel_events,
+    not_clear,
 )
 from sre_agent.masking import excerpt, mask
 from sre_agent.report import HOST_EVENTS, LogEvent, LogEventKind
@@ -54,6 +55,7 @@ class DockerDesktopSource:
         found: dict[str, tuple[tuple[int, int], list[LogEvent]]] = {}
         exits: list[tuple[tuple[int, int], datetime]] = []
         unsure = False
+        unclear: list[LogEvent] = []
         since: datetime | None = None  # back to here the lines read so far have no gap
         unbroken = True
         newest_request: datetime | None = None
@@ -91,6 +93,8 @@ class DockerDesktopSource:
                 if start - _CLOCK_STEP <= at <= end + _CLOCK_STEP and (events := _events(component, message, container, at)) is not None:
                     found[line] = (-number, i), events
                     unsure = unsure or not events and component == "apiproxy"
+                    if not events and component == "kmsg":
+                        unclear += not_clear(at)
             if first is None:
                 if number < 0:
                     raise ValueError(f"{self.log.name} holds no line in the format of Docker Desktop's log")
@@ -107,7 +111,7 @@ class DockerDesktopSource:
         inside = {line: (place, kept) for line, (place, events) in found.items()
                   if (kept := [e for event in events if start <= (e := _in_line_order(event, place, exits)).at <= end]) or not events}
         return LogRead(_without_repeats([e for _, kept in inside.values() for e in kept]), max(since, container.created) if since else None,
-                       [mask(line) for line, _ in sorted(inside.items(), key=lambda item: item[1][0])])
+                       [mask(line) for line, _ in sorted(inside.items(), key=lambda item: item[1][0])], unclear)
 
 
 def _in_line_order(event: LogEvent, place: tuple[int, int], exits: list[tuple[tuple[int, int], datetime]]) -> LogEvent:

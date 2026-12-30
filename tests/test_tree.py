@@ -17,6 +17,7 @@ from sre_agent.infra import ServiceState, build_infra_tools
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
 from sre_agent.onset import History
 from sre_agent.report import HOST_EVENTS, LogEvent, TriageReport
+from sre_agent.tree import LogAnswer, standing, why_ended, without_root_cause
 from sre_agent.triage import TriageConfig, compact_evidence, triage
 
 ALERT = datetime(2026, 12, 28, 9, 24, tzinfo=UTC)
@@ -137,6 +138,37 @@ def test_a_flag_set_before_the_part_of_the_log_that_was_read_is_only_a_clue():
     assert "out_of_memory" in [u.what for u in reading.unknown] and "out_of_memory" not in reading.ruled_out
 
 
+def test_a_kernel_line_dated_just_after_the_exit_keeps_the_flag():
+    # the clock of a virtual machine stepped back between the two
+    assert read(state("oom_killed", 137, oom_killed=True), log(event("out_of_memory", 2))).data["state"] == "oom_killed"
+
+
+def test_a_kernel_line_about_an_earlier_moment_makes_the_flag_only_a_clue_even_in_an_incomplete_log():
+    reading = read(state("oom_killed", 137, oom_killed=True), log(event("out_of_memory", -600), complete_since=None))
+
+    assert reading.data["state"] == "exited"
+
+
+def test_a_flag_that_its_own_log_refused_does_not_stand_in_another_reading():
+    flagged = state("oom_killed", 137, oom_killed=True)
+    [one] = [e for e in report_of(two(flagged, log=log(error=OSError("down")))).evidence if e.args["service"] == "worker"]
+    [other] = [e for e in report_of(two(flagged, log=log(event("out_of_memory", -600), complete_since=None))).evidence if e.args["service"] == "worker"]
+    other = other.model_copy(update={"id": "E3"})
+
+    assert standing([one, other]) == [other]
+
+
+def test_a_log_that_begins_after_the_exit_does_not_speak_against_the_flag():
+    late = ENDED + timedelta(seconds=20)
+    flag = report_of(two(state("oom_killed", 137, oom_killed=True), log=log(error=OSError("down"))))
+    after = report_of(two(state(exit_code=137), log=log(complete_since=late)))
+    [one] = [e for e in flag.evidence if e.args["service"] == "worker"]
+    [other] = [e.model_copy(update={"id": "E3"}) for e in after.evidence if e.args["service"] == "worker"]
+
+    assert one.symptoms == {"oom_killed": "new"}
+    assert standing([one, other]) == [one, other]
+
+
 @pytest.mark.parametrize("word", ["stopped", "crashed", "killed"])
 def test_an_adapter_that_translates_an_exit_code_proves_nothing(word):
     assert read(state(word, 1)).data["state"] == "exited"
@@ -232,7 +264,7 @@ def test_a_stop_of_the_run_before_does_not_explain_this_exit():
 
     assert read(state(exit_code=1, started_at=run_start.isoformat()), log(*events)).data["state"] == "crashed"
     # the platform knows only the last start, the history the one before
-    again = state("running", None, restart_count=1, started_at=(ENDED + timedelta(seconds=1)).isoformat())
+    again = state("restarting", 1, restart_count=1, started_at=(ENDED + timedelta(seconds=1)).isoformat())
     assert read(again, log(*events), metrics=Metrics({"worker": ENDED}, starts=(run_start,))).data["ended_as"] == "crashed"
 
 
@@ -308,6 +340,8 @@ def test_an_exit_without_a_time_cannot_be_looked_up():
     ([], EVERY_EVENT, "exited"), (["app_error"], frozenset({"app_error"}), "exited"),
 ])
 def test_a_service_the_platform_started_again_is_only_called_crashed_when_proven(name, events, covers, expected):
+    if name == "running" and expected == "crashed":
+        expected = "exited"  # its exit code is gone, and it can log an error and then end with 0
     reading = read(state(name, 1 if name == "restarting" else None, restart_count=1), log(*map(event, events), covers=covers))
 
     assert reading.data["state"] == "restarting"
@@ -426,7 +460,7 @@ def test_a_restart_without_proof_of_why_is_never_a_root_cause(runbooks):
     (state(exit_code=137), ["kill_requested"], "worker killed"),
     (state(exit_code=137), ["out_of_memory"], "worker oom_killed"),
     (state(exit_code=1), ["app_error"], "worker crashed"),
-    (state("running", None, restart_count=1), ["app_error"], "worker crashed"),
+    (state("restarting", 1, restart_count=1), ["app_error"], "worker crashed"),
 ])
 def test_a_proven_exit_is_a_root_cause(runbooks, worker, events, root_cause):
     report = report_of(two(worker, log=log(*map(event, events)), **runbooks), ask("infra", "worker exited", "c1"), finding("supported", ["E2"]),
@@ -524,3 +558,51 @@ def test_an_unexplained_exit_fits_the_context_of_a_small_model():
     report = report_of(two(state(exit_code=137), log=log(error=PermissionError("journal"))))
 
     assert len(json.dumps(compact_evidence(report.evidence[1:]))) < 800
+
+
+def test_the_service_that_failed_first_is_checked_without_the_supervisor_asking(runbooks):
+    stopped = ENDED - timedelta(seconds=60)
+    logs = FakeLogSource({"worker": [event("app_error")], "redis": [event("stop_requested", -60.2)]}, covers=EVERY_EVENT)
+    sources = {"platform": Platform({"worker": state(exit_code=1), "redis": state(ended_at=stopped)}), "log": logs,
+               "metrics": Metrics({"worker": ENDED, "redis": stopped}, services={"worker": "w", "redis": "r"}), **runbooks}
+
+    report = report_of(sources, ask("infra", "worker crashed", "c1"), finding("supported", ["E1"]), finding("supported", ["E2"]),
+                       *KNOWLEDGE, finding("supported", ["E2"], ["C1"]), depends_on={"worker": ["redis"]})
+
+    assert (report.root_cause, report.stop_reason) == ("redis stopped", "gate_passed")
+    assert [(f.specialist, f.hypothesis) for f in report.findings] == [("infra", "worker crashed"), ("infra", "redis stopped"), ("knowledge", "redis stopped")]
+
+
+def test_a_service_started_again_during_the_triage_is_still_reported_as_crashed():
+    crashed, running = (next(e for e in report_of(two(s, log=log(event("app_error")))).evidence if e.args["service"] == "worker")
+                        for s in (state(exit_code=1), state("running", None)))
+
+    confirmed = without_root_cause([crashed, running.model_copy(update={"id": "E3"})], {}).confirmed
+
+    assert {(c.what, c.evidence_id) for c in confirmed} >= {("crashed", "E2"), ("running", "E3")}
+
+
+def test_what_the_checked_service_depends_on_is_checked_too(runbooks):
+    services = {"api": 0, "worker": -30, "redis": -60}  # each needs the next one, which failed before it
+    ends = {name: ENDED + timedelta(seconds=s) for name, s in services.items()}
+    logs = FakeLogSource({"api": [event("app_error")], "worker": [event("app_error", -30.5)], "redis": [event("stop_requested", -60.2)]}, covers=EVERY_EVENT)
+    sources = {"platform": Platform({name: state(exit_code=int(name != "redis"), ended_at=at) for name, at in ends.items()}), "log": logs,
+               "metrics": Metrics(ends, services={name: name for name in services}), **runbooks}
+
+    report = report_of(sources, ask("infra", "api crashed", "c1"), *(finding("supported", [e]) for e in ("E1", "E2", "E3")),
+                       *KNOWLEDGE, finding("supported", ["E3"], ["C1"]), depends_on={"api": ["worker"], "worker": ["redis"]})
+
+    assert (report.root_cause, report.stop_reason) == ("redis stopped", "gate_passed")
+
+
+@pytest.mark.parametrize(("kind", "code", "expected"), [("app_error", 1, "exited"), ("out_of_memory", 1, "crashed"), ("out_of_memory", 137, "exited")])
+def test_a_line_that_is_not_clear_proves_nothing_and_rules_nothing_out(kind, code, expected):
+    at = ENDED - timedelta(seconds=1)
+    events = [LogEvent(kind="app_error", at=at)] if kind != "app_error" else []
+    answer = LogAnswer(EVERY_EVENT, events, ENDED - timedelta(hours=1), unclear=[LogEvent(kind=kind, at=at)])
+
+    ending = why_ended(ENDED, None, code, False, [answer])
+
+    assert ending.state == expected
+    if expected == "exited":
+        assert (kind in ending.ruled_out, ending.unknown[kind]) == (False, "holds a line that is not clear")
