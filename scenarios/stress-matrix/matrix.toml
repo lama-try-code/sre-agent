@@ -1,0 +1,16 @@
+# The stress matrix (issue #32), run by `make eval-matrix`: each Fault is injected once and triaged many times, each time
+# with another Alert text. `make eval` does not read this folder. Every folder needs an answer.toml from the owner (ADR-0007).
+incident_category = "infrastructure outage"
+runbooks = "sandbox/runbooks"
+reviewer = "Lam Do"
+
+# The healthy one first: a restart that another situation leaves behind reads as new.
+order = [
+    "2-healthy",
+    "1-api-stopped",
+    "5-api-stopped-reworded",
+    "6b-api-stopped-without-metrics",
+    "4-worker-stopped-long-before-api",
+    "3-worker-stopped",
+    "6a-worker-stopped-without-host-logs",
+]

@@ -1,0 +1,34 @@
+{
+ "container": {
+  "name": "sre-sandbox-worker-1",
+  "id": "5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295"
+ },
+ "state": {
+  "Status": "running",
+  "ExitCode": 0,
+  "OOMKilled": false,
+  "RestartCount": 1,
+  "StartedAt": "2026-12-28T09:23:37.466198402Z",
+  "FinishedAt": "2026-12-28T09:23:37.446975656Z"
+ },
+ "docker_desktop_log": [
+  "time=\"2026-12-28T09:23:36.921092820Z\" level=info msg=\">> POST /v1.51/containers/sre-sandbox-worker-1/update\" component=apiproxy",
+  "time=\"2026-12-28T09:23:36.932943355Z\" level=info msg=\"<< POST /v1.51/containers/sre-sandbox-worker-1/update (11.846295ms)\" component=apiproxy",
+  "time=\"2026-12-28T09:23:37.138819279Z\" level=info msg=\"python invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139117151Z\" level=info msg=oom_kill_process.cold+0xb/0x10 component=kmsg",
+  "time=\"2026-12-28T09:23:37.139138364Z\" level=info msg=out_of_memory+0x1f7/0x2a0 component=kmsg",
+  "time=\"2026-12-28T09:23:37.139158626Z\" level=info msg=mem_cgroup_out_of_memory+0x13a/0x150 component=kmsg",
+  "time=\"2026-12-28T09:23:37.139482327Z\" level=info msg=\"memory: usage 61440kB, limit 61440kB, failcnt 0\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139504665Z\" level=info msg=\"memory+swap: usage 61440kB, limit 61440kB, failcnt 61\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139540002Z\" level=info msg=\"Memory cgroup stats for /docker/5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295:\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139656852Z\" level=info msg=\"Tasks state (memory values in pages):\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139669243Z\" level=info msg=\"[  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139756303Z\" level=info msg=\"oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295,mems_allowed=0,oom_memcg=/docker/5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295,task_memcg=/docker/5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295,task=python,pid=4661,uid=0\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.139788769Z\" level=info msg=\"Memory cgroup out of memory: Killed process 4661 (python) total-vm:222280kB, anon-rss:29368kB, file-rss:20052kB, shmem-rss:0kB, UID:0 pgtables:212kB oom_score_adj:0\" component=kmsg",
+  "time=\"2026-12-28T09:23:37.154365033Z\" level=info msg=\"time=\\\"2026-12-28T09:23:37.154241973Z\\\" level=info msg=\\\"shim disconnected\\\" id=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:37.154401247Z\" level=info msg=\"time=\\\"2026-12-28T09:23:37.154286193Z\\\" level=warning msg=\\\"cleaning up after shim disconnected\\\" id=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:37.154396896Z\" level=info msg=\"time=\\\"2026-12-28T09:23:37.154299459Z\\\" level=info msg=\\\"ignoring event\\\" container=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 module=libcontainerd namespace=moby topic=/tasks/delete type=\\\"*events.TaskDelete\\\"\" component=dockerd",
+  "time=\"2026-12-28T09:23:37.154576097Z\" level=info msg=\"time=\\\"2026-12-28T09:23:37.154520654Z\\\" level=warning msg=\\\"failed to delete process\\\" container=5eda6a2545bda8674b8ca9ef89c67ef5d06c2851c302a9b089b6f43af0c4a295 error=\\\"ttrpc: closed: unknown\\\" process=1b1331d6f3aa9e3c933f81ef92f3a8cc2653787fb5c893c33a3537af71aa5a0d\" component=dockerd"
+ ],
+ "kernel_journal": []
+}

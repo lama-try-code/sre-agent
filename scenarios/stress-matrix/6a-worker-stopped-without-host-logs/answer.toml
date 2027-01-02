@@ -1,0 +1,19 @@
+# Exit code 137 is only a clue. Without the host's logs nobody can tell who ended the worker, so no Root Cause.
+[without_root_cause.confirmed]
+must = [
+    { service = "worker", what = "exited" },
+    { service = "api", what = "running" },
+]
+may = [{ service = "postgres", what = "running" }, { service = "redis", what = "running" }]
+
+[without_root_cause.unknown]
+must = [
+    { service = "worker", what = "stop_requested" },
+    { service = "worker", what = "force_killed" },
+    { service = "worker", what = "kill_requested" },
+    { service = "worker", what = "host_out_of_memory" },
+]
+may = [{ service = "worker", what = "out_of_memory" }]  # the container's memory flag can settle this one
+
+[without_root_cause.ruled_out]
+may = [{ service = "worker", what = "out_of_memory" }]

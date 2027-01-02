@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "OrdersNotCompleting", "severity": "high", "job": "api"}, "annotations": {"summary": "No order gets done", "description": "api takes orders, and all of them keep the status queued."}},
+    {"labels": {"alertname": "OrderBacklog", "severity": "warning", "job": "api"}, "annotations": {"summary": "The order backlog is growing", "description": "More orders are queued with every minute."}},
+    {"labels": {"alertname": "OrdersStuck", "severity": "high", "job": "api"}, "annotations": {"summary": "Orders are stuck", "description": "Orders placed through api do not move past queued."}},
+    {"labels": {"alertname": "FulfilmentDelayed", "severity": "warning", "job": "api"}, "annotations": {"summary": "Finished orders are missing", "description": "No finished order was reported although new ones arrive."}}
+  ]
+}

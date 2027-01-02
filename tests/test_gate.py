@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 import test_infra_adapters as fx
+from fake_logs import log_of
 from fake_model import ask, done, scripted
 from langchain_core.messages import AIMessage
 
@@ -35,6 +36,15 @@ def sources(tmp_path):
             "knowledge_base": KnowledgeSource(tmp_path / "kb.db")}
 
 
+@pytest.fixture
+def sources_any_exit(sources, tmp_path):
+    """The same, with a Runbook line that fits however the container ended; the one above is about a clean stop only."""
+    (tmp_path / "ended.md").write_text(
+        "# Service container stopped\n\n## Signs\n\nThe container ended: read the last lines of its log.\n", encoding="utf-8")
+    load_runbooks(tmp_path / "ended.db", tmp_path / "ended.md", reviewer="Lam Do")
+    return sources | {"knowledge_base": KnowledgeSource(tmp_path / "ended.db")}
+
+
 def call(tool):
     name, args = tool
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
@@ -45,9 +55,15 @@ def finding(verdict, evidence=(), citations=()):
         {"verdict": verdict, "evidence_ids": list(evidence), "citation_ids": list(citations), "rationale": "seen"}))
 
 
+def with_logs(sources):
+    """What the logs say about however the service in these sources ended; without it, that it ended is only a clue."""
+    states = [s for name, s in sources.items() if name in ("docker", "other_platform")]
+    return sources | ({"logs": log_of(states[0])} if states and "logs" not in sources else {})
+
+
 def run(sources, *replies, **config):
     alert = alert_from_text("api down").model_copy(update={"starts_at": fx.ALERT_START})
-    return triage([alert], TriageConfig(**config), model=scripted(*replies), adapters=sources)
+    return triage([alert], TriageConfig(**config), model=scripted(*replies), adapters=with_logs(sources))
 
 
 INFRA_SUPPORTED = (ask("infra", "api stopped", "c1"), finding("supported", ["E1"]))
@@ -140,6 +156,19 @@ def test_the_knowledge_step_counts_toward_the_specialist_call_limit(sources):
     report = run(sources, *INFRA_SUPPORTED, max_specialist_calls=1)
 
     assert (report.verdict, report.stop_reason) == ("inconclusive", "specialist_call_limit")
+
+
+def test_a_repeated_search_is_reminded_once_to_open_a_document(sources):
+    # seen with qwen2.5:7b: it searched twice, opened nothing, and had no section to cite
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
+
+    assert report.root_cause == "api stopped"
+
+
+def test_a_search_repeated_after_the_reminder_closes_the_tools(sources):
+    report = run(sources, *INFRA_SUPPORTED, call(SEARCH), call(SEARCH), call(SEARCH), finding("supported", ["E1"], ["C1"]), done())
+
+    assert [(f.specialist, f.verdict) for f in report.findings] == [("infra", "supported"), ("knowledge", "inconclusive")]
 
 
 def test_the_supervisor_goes_on_with_the_knowledge_finding_when_the_gate_does_not_pass(sources):
@@ -398,8 +427,8 @@ def test_the_baseline_is_from_before_the_symptom_not_only_before_the_alert(sourc
 
 @pytest.mark.parametrize(("state", "hypothesis"), [
     ({"ExitCode": 137, "OOMKilled": True}, "api oom_killed"), ({"ExitCode": 1}, "api crashed"), ({"ExitCode": 1}, "api restarting")])
-def test_a_first_exit_under_a_restart_policy_can_pass(sources, state, hypothesis):
-    sources |= {"docker": _container(-0.5, Status="restarting", RestartCount=1, **state)}
+def test_a_first_exit_under_a_restart_policy_can_pass(sources_any_exit, state, hypothesis):
+    sources = sources_any_exit | {"docker": _container(-0.5, Status="restarting", RestartCount=1, **state)}
 
     assert run(sources, ask("infra", hypothesis, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])).root_cause
 
@@ -411,7 +440,7 @@ def test_an_older_alert_in_the_group_does_not_hide_a_new_symptom(sources, status
     sources |= {"docker": _container(-1, **STOPPED), "prometheus": _up_until(-1)}
     replies = [*INFRA_SUPPORTED, call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"])]
 
-    assert triage([old, new], TriageConfig(), model=scripted(*replies), adapters=sources).root_cause == "api stopped"
+    assert triage([old, new], TriageConfig(), model=scripted(*replies), adapters=with_logs(sources)).root_cause == "api stopped"
 
 
 def _entry(**symptoms):
@@ -519,10 +548,10 @@ def test_a_restart_that_went_well_does_not_take_the_time_of_a_later_stop(sources
 
 
 @pytest.mark.parametrize(("state", "root_cause"), [(STOPPED, "api stopped"), ({"Status": "exited", "ExitCode": 1}, "api crashed")])
-def test_a_failure_soon_after_make_up_is_new(sources, state, root_cause):
+def test_a_failure_soon_after_make_up_is_new(sources_any_exit, state, root_cause):
     # `make down` for ten minutes also stops Prometheus; the start after that is no failure
     down, up_again, failed = _minutes(-22, -12, -1)
-    sources |= {"docker": _container(-1, **state), "prometheus": fx.prometheus(lambda at: at < failed, [up_again], not_recorded=(down, up_again))}
+    sources = sources_any_exit | {"docker": _container(-1, **state), "prometheus": fx.prometheus(lambda at: at < failed, [up_again], not_recorded=(down, up_again))}
 
     report = run(sources, ask("infra", root_cause, "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
@@ -548,14 +577,14 @@ def test_the_same_stop_gets_the_same_verdict_whenever_it_is_triaged(sources, tri
     assert report.root_cause == "api stopped"
 
 
-def test_a_crash_loop_read_while_the_service_is_up_is_a_crash_not_a_restart(sources):
+def test_a_crash_loop_read_while_the_service_is_up_is_no_root_cause_without_its_exit_code(sources_any_exit):
     # as Docker reports it between two crashes: running, exit code back to 0, healthy
     down, up_again = _minutes(-1.4, -1.2, -0.6), _minutes(-1.3, -0.9, -0.1)
-    sources |= {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
+    sources = sources_any_exit | {"docker": _container(-0.4, Status="running", ExitCode=0, RestartCount=9, Health={"Status": "healthy"}),
                 "prometheus": fx.prometheus(lambda at: not any(a <= at < b for a, b in zip(down, up_again, strict=True)), up_again)}
 
     report = run(sources, ask("infra", "api restarted", "c1"), finding("supported", ["E1"]), call(SEARCH), call(READ), finding("supported", ["E1"], ["C1"]))
 
-    assert report.root_cause == "api crashed"
-    assert report.evidence[0].data["state"] == "restarting"
+    assert report.root_cause is None  # it may have ended with 0
+    assert (report.evidence[0].data["state"], report.evidence[0].data["ended_as"]) == ("restarting", "exited")
     assert report.evidence[0].data["exit_code"] is None  # the 0 is not from the crash

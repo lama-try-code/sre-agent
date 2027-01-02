@@ -19,14 +19,36 @@ time_limit_s = 300
 same_incident_gap_min = 15
 lookback_min = 60
 
+# What each service cannot work without. A crash is not named as the Root Cause when one of these failed before it;
+# that one is checked instead. Only a service with a history below can be named, as its state must be new.
+[depends_on]
+api = ["postgres", "redis"]
+worker = ["postgres", "redis"]
+
 # Data sources. A source left out here is not queried and is listed as "not checked" in the report.
 # Service names on the left are the only ones the model may ask about.
 [sources.docker]
-containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1" }
+containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1", redis = "sre-sandbox-redis-1", postgres = "sre-sandbox-postgres-1" }
 
 [sources.prometheus]
 url = "http://127.0.0.1:19090"
-jobs = { api = "api", worker = "worker" }
+jobs = { api = "api", worker = "worker", redis = "redis", postgres = "postgres" }
+
+# The host's own log: it shows why a container ended, which its exit code does not. Without one, a service that ended is
+# reported without a Root Cause. This one is for Docker Desktop on Windows; it is read, never changed.
+[sources.docker_desktop_log]
+path = '%LOCALAPPDATA%\Docker\log\vm\init.log'
+containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1", redis = "sre-sandbox-redis-1", postgres = "sre-sandbox-postgres-1" }
+
+# On a Linux host use this one instead. The user must be allowed to read the system journal (group systemd-journal or adm).
+# It is tested with recorded data only. Docker writes no reason there for a clean stop or a direct kill, so those stay unexplained.
+# [sources.journald]
+# containers = { api = "sre-sandbox-api-1", worker = "sre-sandbox-worker-1", redis = "sre-sandbox-redis-1", postgres = "sre-sandbox-postgres-1" }
+
+# The applications' own logs.
+[sources.loki]
+url = "http://127.0.0.1:13100"
+services = { api = "api", worker = "worker" }
 
 # Filled by `sre-agent kb load sandbox/runbooks --reviewer "<who vetted them>"`. To drop a deleted Runbook,
 # delete knowledge.db and load again.

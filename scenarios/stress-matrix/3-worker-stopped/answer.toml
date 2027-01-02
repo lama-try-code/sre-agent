@@ -1,0 +1,10 @@
+# The worker was asked to stop, was too slow, and was ended by force (exit code 137). The Alert names the api,
+# which stays healthy. Who asked, and why, is not in the data.
+[root_cause]
+service = "worker"
+state = "stopped"
+
+[[required_evidence]]
+tool = "service_status"
+service = "worker"
+symptom = "stopped"

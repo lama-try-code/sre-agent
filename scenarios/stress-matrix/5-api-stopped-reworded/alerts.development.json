@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "CheckoutBroken", "severity": "critical", "job": "api"}, "annotations": {"summary": "Customers cannot place orders", "description": "The shop shows an error as soon as a customer presses Order."}},
+    {"labels": {"alertname": "NoNewOrders", "severity": "high", "job": "api"}, "annotations": {"summary": "No new orders are coming in", "description": "The number of new orders per minute fell to zero."}},
+    {"labels": {"alertname": "SupportTickets", "severity": "warning", "job": "api"}, "annotations": {"summary": "Many complaints about ordering", "description": "Support received several messages that ordering does not work."}},
+    {"labels": {"alertname": "SyntheticOrderFailed", "severity": "critical", "job": "api"}, "annotations": {"summary": "The test order failed", "description": "The scheduled test order could not be sent."}}
+  ]
+}

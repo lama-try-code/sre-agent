@@ -1,0 +1,9 @@
+{
+  "set": "development",
+  "alerts": [
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "critical", "job": "api"}, "annotations": {"summary": "api is unreachable", "description": "No answer from api on port 8000."}},
+    {"labels": {"alertname": "TargetDown", "severity": "critical", "job": "api"}, "annotations": {"summary": "The api target is down", "description": "The monitoring gets no metrics from api."}},
+    {"labels": {"alertname": "HealthCheckFailing", "severity": "critical", "job": "api"}, "annotations": {"summary": "Health check of api fails", "description": "GET /healthz on api gets no reply."}},
+    {"labels": {"alertname": "ServiceUnreachable", "severity": "high", "job": "api"}, "annotations": {"summary": "Connections to api are refused", "description": "Every new connection to api:8000 is refused."}}
+  ]
+}

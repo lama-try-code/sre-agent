@@ -1,0 +1,23 @@
+{
+ "container": {
+  "name": "sre-sandbox-api-1",
+  "id": "4ae13fb706d608b73bfbf4d5b3b773feb46440881fd1ee049bb3bd5a76be137c"
+ },
+ "state": {
+  "Status": "exited",
+  "ExitCode": 0,
+  "OOMKilled": false,
+  "RestartCount": 3,
+  "StartedAt": "2026-12-28T09:22:25.419861489Z",
+  "FinishedAt": "2026-12-28T09:23:29.984433499Z"
+ },
+ "docker_desktop_log": [
+  "time=\"2026-12-28T09:23:29.716659662Z\" level=info msg=\">> POST /v1.51/containers/sre-sandbox-api-1/stop\" component=apiproxy",
+  "time=\"2026-12-28T09:23:29.991093448Z\" level=info msg=\"time=\\\"2026-12-28T09:23:29.990978804Z\\\" level=info msg=\\\"shim disconnected\\\" id=4ae13fb706d608b73bfbf4d5b3b773feb46440881fd1ee049bb3bd5a76be137c namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:29.991172031Z\" level=info msg=\"time=\\\"2026-12-28T09:23:29.991040133Z\\\" level=warning msg=\\\"cleaning up after shim disconnected\\\" id=4ae13fb706d608b73bfbf4d5b3b773feb46440881fd1ee049bb3bd5a76be137c namespace=moby\" component=containerd",
+  "time=\"2026-12-28T09:23:29.991187967Z\" level=info msg=\"time=\\\"2026-12-28T09:23:29.991073489Z\\\" level=info msg=\\\"ignoring event\\\" container=4ae13fb706d608b73bfbf4d5b3b773feb46440881fd1ee049bb3bd5a76be137c module=libcontainerd namespace=moby topic=/tasks/delete type=\\\"*events.TaskDelete\\\"\" component=dockerd",
+  "time=\"2026-12-28T09:23:30.001128888Z\" level=info msg=\"time=\\\"2026-12-28T09:23:30.000985471Z\\\" level=warning msg=\\\"ShouldRestart failed, container will not be restarted\\\" container=4ae13fb706d608b73bfbf4d5b3b773feb46440881fd1ee049bb3bd5a76be137c daemonShuttingDown=false error=\\\"restart canceled\\\" execDuration=1m4.581114477s exitStatus=\\\"{0 2026-12-28 09:23:29.984433499 +0000 UTC}\\\" hasBeenManuallyStopped=true restartCount=3\" component=dockerd",
+  "time=\"2026-12-28T09:23:30.550685840Z\" level=info msg=\"<< POST /v1.51/containers/sre-sandbox-api-1/stop (834.02799ms)\" component=apiproxy"
+ ],
+ "kernel_journal": []
+}

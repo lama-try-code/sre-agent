@@ -1,12 +1,12 @@
 id: adr-0008-providers-stay-in-their-adapter
 language: python
 severity: error
-message: 'ADR-0008: only cli.py may name a provider. Work with ServiceState (infra.py) and History (onset.py) instead.'
+message: 'ADR-0008: only cli.py may name a provider. Work with ServiceState and LogRead (infra.py) and History (onset.py) instead.'
 files: ["src/**"]
-ignores: ["src/sre_agent/cli.py"]
+ignores: ["src/sre_agent/cli.py", "src/sre_agent/docker_desktop.py"]  # the second reads the same lines as journald.py
 rule:
   any:
     - kind: import_from_statement
-      regex: ^from\s+(sre_agent)?\.(docker|prometheus)\s|^from\s+(sre_agent|\.)\s+import\s(.|\n)*\b(docker|prometheus)\b
+      regex: ^from\s+(sre_agent)?\.(docker|docker_desktop|journald|loki|prometheus)\s|^from\s+(sre_agent|\.)\s+import\s(.|\n)*\b(docker|docker_desktop|journald|loki|prometheus)\b
     - kind: import_statement
-      regex: \bsre_agent\.(docker|prometheus)\b
+      regex: \bsre_agent\.(docker|docker_desktop|journald|loki|prometheus)\b

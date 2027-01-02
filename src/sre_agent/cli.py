@@ -2,13 +2,17 @@
 
 import argparse
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
 
 from sre_agent.alert import alert_from_text, alerts_from_alertmanager
 from sre_agent.docker import DockerSource
+from sre_agent.docker_desktop import DockerDesktopSource
+from sre_agent.journald import JournaldSource
 from sre_agent.knowledge import KnowledgeSource, load_runbooks
+from sre_agent.loki import LokiSource
 from sre_agent.model import build_chat_model
 from sre_agent.prometheus import PrometheusSource
 from sre_agent.triage import TriageConfig, triage
@@ -69,7 +73,19 @@ def triage_config(cfg: dict) -> TriageConfig:
         infra_prompt=_prompt(cfg, "infra"),
         knowledge_prompt=_prompt(cfg, "knowledge"),
         onset=cfg.get("onset", {}),
+        depends_on=_dependencies(cfg),
     )
+
+
+def _dependencies(cfg: dict) -> dict[str, list[str]]:
+    """The [depends_on] section. A misspelled service would silently name the wrong Root Cause."""
+    known = {name for source in cfg.get("sources", {}).values() for names in source.values() if isinstance(names, dict) for name in names}
+    depends_on = cfg.get("depends_on", {})
+    if any(not isinstance(needed, list) for needed in depends_on.values()):
+        raise ValueError("depends_on: write a list of services, as in worker = [\"redis\"]")
+    if unknown := {*depends_on, *(name for needed in depends_on.values() for name in needed)} - known:
+        raise ValueError(f"depends_on: {sorted(unknown)} not among the configured services {sorted(known)}")
+    return depends_on
 
 
 def _prompt(cfg: dict, agent: str) -> str | None:
@@ -87,6 +103,14 @@ def build_adapters(sources: dict) -> dict:
         adapters["docker"] = DockerSource(sources["docker"]["containers"])
     if "prometheus" in sources:
         adapters["prometheus"] = PrometheusSource(sources["prometheus"]["url"], sources["prometheus"]["jobs"])
+    inspect = DockerSource({}).inspect  # the log sources recognise a container by its id
+    if "docker_desktop_log" in sources:
+        log = Path(os.path.expandvars(sources["docker_desktop_log"]["path"]))
+        adapters["docker_desktop_log"] = DockerDesktopSource(log, sources["docker_desktop_log"]["containers"], inspect)
+    if "journald" in sources:
+        adapters["journald"] = JournaldSource(sources["journald"]["containers"], inspect)
+    if "loki" in sources:
+        adapters["loki"] = LokiSource(sources["loki"]["url"], sources["loki"]["services"])
     if "knowledge_base" in sources:
         path = Path(sources["knowledge_base"]["path"])
         if path.exists():

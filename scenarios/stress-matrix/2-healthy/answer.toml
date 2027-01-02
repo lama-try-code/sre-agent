@@ -1,0 +1,7 @@
+# Nothing is wrong: the right answer names no Root Cause and says that both services run.
+[without_root_cause.confirmed]
+must = [
+    { service = "api", what = "running" },
+    { service = "worker", what = "running" },
+]
+may = [{ service = "postgres", what = "running" }, { service = "redis", what = "running" }]
